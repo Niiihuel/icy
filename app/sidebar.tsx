@@ -1,4 +1,4 @@
-// Accordee sidebar: expanded (search, nav, sessions, usage, account) and the compact
+// Sidebar: expanded (search, nav, sessions, usage, account) and the compact
 // icon rail with right-side tooltips. Both share the same menus.
 
 // Live from the keymap, so tooltips follow rebinding in Settings.
@@ -853,7 +853,7 @@ function AccountAvatar(): Element {
   );
 }
 
-// Compact rail: 36px icon buttons with right-side Accordee tooltips.
+// Compact rail: 36px icon buttons with right-side tooltips.
 function RailButton(props: {
   label: Source<string>;
   keys?: Source<string[]>;

@@ -254,7 +254,7 @@ function flattenTree(tree: ProjectTree): FileEntryView[] {
 }
 
 // `FileTreeNode`: indent guides (10px, right border shown on hover), 16px icon, truncating name,
-// trailing VCS dot; selected row uses bg-secondary. Includes Accordee-styled inline file search.
+// trailing VCS dot; selected row uses bg-secondary. Includes inline file search.
 function FilesTreeView(props: { cwd: string }): Element {
   const tree = projectTree(props.cwd);
   const layout = treeLayout;
@@ -282,7 +282,7 @@ function FilesTreeView(props: { cwd: string }): Element {
 
   return (
     <Column style={{ grow: 1, minHeight: 0 }}>
-      {/* Accordee search wrapper: 28px height, hairline border, appBg surface, hoverBorder on hover. */}
+      {/* Search wrapper: 28px height, hairline border, appBg surface, hoverBorder on hover. */}
       <Row
         style={{ padding: layout.searchPadding, shrink: 0 }}
         paint={() => ({ edge: palette().border, edgeWidth: spacing.hairline, edgeSides: [0, 0, 1, 0] })}

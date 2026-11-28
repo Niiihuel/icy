@@ -266,10 +266,6 @@ enum Message {
         rgba: Vec<u8>,
         size: [u32; 2],
     },
-    #[allow(dead_code)]
-    Font(Vec<u8>),
-    #[allow(dead_code)]
-    DefaultFamily(String),
     Browser(browser::Command),
     EditorCommand(String),
     Focus,
@@ -315,11 +311,6 @@ pub struct Pusher {
 }
 
 impl Pusher {
-    #[allow(dead_code)]
-    pub fn scale(&self) -> f32 {
-        self.shared.scale()
-    }
-
     pub fn on_scale(&self, f: impl Fn(f32) + Send + 'static) {
         *self.shared.on_scale.lock().unwrap() = Some(Box::new(f));
     }
@@ -647,15 +638,6 @@ impl AppWindow {
             }
         };
         let acquired = Instant::now();
-        // Once per run: whether the driver lets JSNIR copy the swapchain, which the blur needs.
-        static BACKDROP_REPORTED: std::sync::Once = std::sync::Once::new();
-        BACKDROP_REPORTED.call_once(|| {
-            if jsnir_gpu::renderer::Renderer::supports_backdrop(&frame.texture) {
-                eprintln!("icy: backdrop blur on");
-            } else {
-                eprintln!("icy: backdrop blur off (the swapchain does not allow COPY_SRC)");
-            }
-        });
         let scale = surface.window.scale_factor() as f32;
         let pixels = [frame.texture.width(), frame.texture.height()];
         let [width, height] = pixels.map(|side| side as f32 / scale);
@@ -1518,8 +1500,6 @@ impl ApplicationHandler for AppWindow {
                 }
                 Message::PushKeyed(key, text) => self.host.push_keyed(key, text),
                 Message::Image { source, rgba, size } => self.host.set_image(source, rgba, size),
-                Message::Font(bytes) => self.host.add_font(bytes),
-                Message::DefaultFamily(family) => self.host.set_default_family(family),
                 Message::Browser(command) => {
                     if let browser::Command::Close(id) = command {
                         self.host.remove_image(&format!("browser:{id}"));

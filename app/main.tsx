@@ -1,5 +1,5 @@
-// Root shell: Accordee modern frame (sidebar + inset main panel with header, tabs and the
-// compositor tiling) or the full-window Accordee settings screen.
+// Root shell: modern frame (sidebar + inset main panel with header, tabs and the
+// compositor tiling) or the full-window settings screen.
 
 let lastAgentShortcutCount = -1;
 effect(() => {
@@ -169,7 +169,7 @@ function WorkspaceShell(): Element {
     <Row style={{ grow: 1, minHeight: 0 }}>
       <Sidebar />
 
-      {/* Accordee `html[data-layout=modern] .app-main`: inset main panel */}
+      {/* Inset main panel */}
       <Column
         style={{ grow: 1, minWidth: 0, minHeight: 0,
           margin: [spacing.workspaceFrame, spacing.workspaceFrame, spacing.workspaceFrame, 0],
@@ -221,7 +221,7 @@ function IcyApp(): Element {
         {(settings) => (settings ? <SettingsShell /> : <WorkspaceShell />)}
       </Dynamic>
 
-      {/* Global Accordee-animated modal overlays */}
+      {/* Global animated modal overlays */}
       <SearchPalette />
       <ReleaseNotesModal />
       <ImageViewerModal />

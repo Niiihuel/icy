@@ -3,3 +3,8 @@
 /node_modules/
 **/*.ppm
 **/*.tmp
+.env*
+*.log
+*.bak
+*.swp
+.DS_Store

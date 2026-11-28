@@ -503,7 +503,7 @@ fn release_notes_glow_follows_hover_and_recolors_when_the_theme_changes() {
     std::thread::sleep(Duration::from_millis(80));
     assert!(sampler.sample(&mut host, Some(pointer)));
     assert!(glow(&frame(&mut host)).unwrap().0[0] < initial[0]);
-    host.push(json!({"view":"config","data":{"theme":"accordee-light","mode":"light","accent":"rose","fontSize":13}}).to_string());
+    host.push(json!({"view":"config","data":{"theme":"icy-light","mode":"light","accent":"rose","fontSize":13}}).to_string());
     frame(&mut host);
     let rose_target = rx
         .try_iter()

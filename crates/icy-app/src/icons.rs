@@ -1,4 +1,4 @@
-//! Accordee-style outline icons, official SVGL CLI logos, usage rings, and updater progress ring
+//! Outline icons, official SVGL CLI logos, usage rings, and updater progress ring
 //! rasterized with `resvg` at device scale.
 use resvg::{tiny_skia, usvg};
 
@@ -99,7 +99,7 @@ fn rasterize_tab_shape(source: &str, svg: &str, scale: f32) -> Option<Picture> {
     Some((source.into(), rgba, [w, h]))
 }
 
-/// Crisp Lucide/Accordee outline icons (24x24 viewBox, tinted in TSX via `paint.color`).
+/// Crisp outline icons (24x24 viewBox, tinted in TSX via `paint.color`).
 const UI_GLYPHS: &[(&str, &str, u32)] = &[
     (
         "monitor",

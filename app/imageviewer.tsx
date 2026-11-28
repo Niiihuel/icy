@@ -139,7 +139,7 @@ function ImageViewerModal(): Element {
               edge: palette().border,
               edgeWidth: spacing.hairline,
               shadows: [shadows.menu, shadows.menuTight],
-              ...accordeeMenuMotion("top"),
+              ...menuMotion("top"),
             })}
           >
             <Text

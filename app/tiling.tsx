@@ -381,7 +381,7 @@ function OverviewFilterBar(props: { area: () => [number, number] }): Element {
   const width = () => Math.min(layout.width, Math.max(0, props.area()[0] - layout.top * 2));
   const left = () => (props.area()[0] - width()) / 2;
   const anyMatch = () => allWindowIds().some((id) => overviewMatches(id));
-  const card = () => ({ ...floatingSurface(), ...accordeeMenuMotion("top") });
+  const card = () => ({ ...floatingSurface(), ...menuMotion("top") });
   return (
     <Box style={{ position: "absolute", left: 0, top: 0, layer: layout.layer }}>
       <Row

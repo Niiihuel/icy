@@ -5912,7 +5912,7 @@ mod tests {
         host.push(json!({
             "view": "themes",
             "data": { "items": [{
-                "id": "accordee-dark",
+                "id": "icy-dark",
                 "colors": {
                     "appBg": 0x0a0a0aff_u32, "sidebarBg": 0x0f0f10ff_u32, "sidebarActive": 0x1f1f22ff_u32,
                     "panelBg": 0x171717ff_u32, "cardBg": 0x171717ff_u32, "kbdBg": 0x262626ff_u32,

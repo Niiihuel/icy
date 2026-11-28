@@ -4,11 +4,11 @@
 
 Combina el enfoque de múltiples terminales para agentes CLI de [`herdr`](https://herdr.dev/) con vistas previas para inspeccionar archivos, líneas de error y enlaces de la terminal dentro del mismo entorno.
 
-## Estado actual (Fase 0)
+## Estado actual
 
-- **Core cross-platform (`crates/icy-core`):** PTY real (`portable-pty`, ConPTY en Windows), emulación VT tras el trait `VtEngine` (`alacritty_terminal`), gestión de sesiones y detector de enlaces `links.rs` (`path:line:col`, rutas Windows `C:\...`, rutas entre comillas, prefijos `git diff`, URLs `http(s)://...`).
-- **App nativa (`crates/icy-app` + `app/`):** sidebar de sesiones, viewport de terminal en `Geist Mono`, barra de accesos rápidos (`Ctrl+C`, `Esc`, `Tab`, `↑`, `↓`), composer de comandos, tira de enlaces detectados y visor de archivos con resaltado de línea.
-- **Sistema de diseño:** tokens extraídos de Accordee (`design/accordee-tokens.css`, `app/theme.ts`, [DESIGN.md](DESIGN.md)).
+- **Core cross-platform (`crates/icy-core`):** PTY real (`portable-pty`, ConPTY en Windows), emulación VT tras el trait `VtEngine` (`alacritty_terminal`), gestión de sesiones persistentes en segundo plano, detector de enlaces `links.rs` (`path:line:col`, rutas Windows `C:\...`, rutas entre comillas, prefijos `git diff`, URLs `http(s)://...`), métricas de uso de CLIs y actualizador verificable por SHA-256.
+- **App nativa (`crates/icy-app` + `app/`):** sidebar de sesiones, viewport de terminal en `Geist Mono`, tiling compositor, editor integrado con resaltado de sintaxis, navegador CEF offscreen, paleta de comandos, notificaciones de escritorio y transparencia con desenfoque en Wayland/Niri.
+- **Sistema de diseño:** tokens propios de **icy** en [app/theme.ts](app/theme.ts) y [DESIGN.md](DESIGN.md).
 - **Arquitectura y roadmap:** detallado en [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Continuar sesiones al reabrir icy
@@ -61,8 +61,13 @@ window-rule {
 ## Requisitos locales
 
 1. Rust `1.99.1` (`rust-toolchain.toml`).
-2. El checkout de **JSNIR** (`https://github.com/Niiihuel/jsnir.git`, commit fijado en [jsnir-ref.txt](jsnir-ref.txt)) ubicado como directorio hermano `../Jurui`.
-3. Compilador nativo de TypeScript 7 disponible en `../Jurui/target/typescript/lib/tsc` (o `npm ci` dentro de `../Jurui`, o `JSNIR_TSC`).
+2. El checkout de **JSNIR** (`https://github.com/Niiihuel/jsnir.git`, commit fijado en [jsnir-ref.txt](jsnir-ref.txt)) ubicado como directorio hermano `../Jurui`, con su compilador nativo de TypeScript 7 (`npm ci` o `JSNIR_TSC`):
+
+```bash
+git clone https://github.com/Niiihuel/jsnir.git ../Jurui
+git -C ../Jurui checkout "$(cat jsnir-ref.txt)"
+npm --prefix ../Jurui ci
+```
 
 ## Navegador integrado (CEF)
 
@@ -113,14 +118,6 @@ cargo build --release --locked -p icy-app
 
 # Captura offscreen para smoke test
 ./target/release/icy --offscreen /tmp/icy.ppm
-```
-
-## Referencia visual (opcional)
-
-Los activos crudos descargados para referencia no se versionan en este repositorio público (`design/reference/` está ignorado en `.gitignore`). Para descargar nuevamente HTML/CSS de referencia en local:
-
-```bash
-bash design/fetch-reference.sh
 ```
 
 ## Licencia

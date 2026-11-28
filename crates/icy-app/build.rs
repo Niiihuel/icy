@@ -97,9 +97,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=JSNIR_TSC");
     // libcef.so is loaded from the executable's folder, or from the CEF runtime dir.
     println!("cargo:rerun-if-env-changed=CEF_PATH");
+    println!("cargo:rerun-if-env-changed=ICY_BUNDLE_RELEASE");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
-        if let Some(cef) = env::var_os("CEF_PATH") {
+        if env::var_os("ICY_BUNDLE_RELEASE").is_none()
+            && let Some(cef) = env::var_os("CEF_PATH")
+        {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}", cef.to_string_lossy());
         }
     }

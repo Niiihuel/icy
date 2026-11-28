@@ -26,6 +26,7 @@ pub struct CliConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IcyConfig {
+    #[serde(deserialize_with = "deserialize_theme_id")]
     pub theme: String,
     pub mode: String,
     pub accent: String,
@@ -60,7 +61,7 @@ pub struct IcyConfig {
 impl Default for IcyConfig {
     fn default() -> Self {
         Self {
-            theme: "accordee-dark".into(),
+            theme: "icy-dark".into(),
             mode: "dark".into(),
             accent: "blue".into(),
             density: "comfortable".into(),
@@ -82,6 +83,18 @@ impl Default for IcyConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn deserialize_theme_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    Ok(match raw.as_str() {
+        "accordee-dark" => "icy-dark".to_owned(),
+        "accordee-light" => "icy-light".to_owned(),
+        _ => raw,
+    })
 }
 
 pub fn window_transparency_percent(value: i64) -> u8 {
@@ -393,10 +406,10 @@ pub fn save_config_to(path: &Path, cfg: &IcyConfig) -> std::io::Result<()> {
 fn builtin_theme_files() -> Vec<UserThemeFile> {
     vec![
         UserThemeFile {
-            id: "accordee-dark".into(),
-            name: "Accordee Dark".into(),
+            id: "icy-dark".into(),
+            name: "Icy Dark".into(),
             mode: "dark".into(),
-            author: "icy / Accordee".into(),
+            author: "icy".into(),
             colors: ThemeColorsHex {
                 app_bg: "#0a0a0a".into(),
                 sidebar_bg: "#0f0f10".into(),
@@ -416,10 +429,10 @@ fn builtin_theme_files() -> Vec<UserThemeFile> {
             icons: BTreeMap::new(),
         },
         UserThemeFile {
-            id: "accordee-light".into(),
-            name: "Accordee Light".into(),
+            id: "icy-light".into(),
+            name: "Icy Light".into(),
             mode: "light".into(),
-            author: "icy / Accordee".into(),
+            author: "icy".into(),
             colors: ThemeColorsHex {
                 app_bg: "#ffffff".into(),
                 sidebar_bg: "#fafafa".into(),
@@ -690,8 +703,20 @@ mod tests {
         assert_eq!(clamped.window_transparency, 100);
 
         let themes = load_themes_from(&dir.join("themes"));
-        assert!(themes.iter().any(|t| t.id == "accordee-dark"));
+        assert!(themes.iter().any(|t| t.id == "icy-dark"));
         assert!(themes.iter().any(|t| t.id == "tokyo-night"));
+
+        for (legacy_id, expected_id) in [
+            ("accordee-dark", "icy-dark"),
+            ("accordee-light", "icy-light"),
+        ] {
+            let mut legacy_val = serde_json::to_value(IcyConfig::default()).unwrap();
+            legacy_val["theme"] = legacy_id.into();
+            let migrated: IcyConfig = serde_json::from_value(legacy_val).unwrap();
+            assert_eq!(migrated.theme, expected_id);
+            assert!(themes.iter().any(|t| t.id == migrated.theme));
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

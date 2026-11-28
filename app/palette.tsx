@@ -204,7 +204,7 @@ function LauncherSearchBar(props: { children: Element | Element[] }): Element {
     <Row style={{ height: floatingLayout.searchHeight, padding: [0, layout.gutter, 0, layout.gutter],
       align: "center", gap: layout.rowInset, shrink: 0 }}
       onPress={() => {}}
-      paint={() => ({ ...floatingSurface(true), ...accordeeMenuMotion("top") })}>
+      paint={() => ({ ...floatingSurface(true), ...menuMotion("top") })}>
       {props.children}
     </Row>
   );
@@ -376,8 +376,8 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
       <Box style={() => ({ height: panelHeight(), minHeight: 0, padding: [0, 0, 0, layout.rowInset],
         clip: true })}
         onPress={() => {}}
-        paint={() => ({ ...floatingSurface(true), ...accordeeMenuMotion("top"),
-          transitions: [...accordeeMenuMotion("top").transitions, smoothTransition("height", motion.fast)] })}>
+        paint={() => ({ ...floatingSurface(true), ...menuMotion("top"),
+          transitions: [...menuMotion("top").transitions, smoothTransition("height", motion.fast)] })}>
         <Dynamic value={() => rows.value.length > 0} style={{ grow: 1, minHeight: 0 }}>
           {(hasResults) => hasResults ? (
             <LazyRows items={() => rows.value} key={(row) => row.key} padding={[layout.rowInset, layout.rowInset]}

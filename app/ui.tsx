@@ -1,4 +1,4 @@
-// Shared UI state, host bridge helpers, and Accordee-styled primitive components.
+// Shared UI state, host bridge helpers, and styled primitive components.
 
 interface TerminalSpan {
   text: string;
@@ -531,7 +531,7 @@ const cliUsageState = signal<CliUsageItem[]>([]);
 const externalEditorsState = signal<ExternalEditorItem[]>([]);
 
 const configState = signal<ConfigView>({
-  theme: "accordee-dark",
+  theme: "icy-dark",
   mode: "dark",
   accent: "blue",
   density: "comfortable",
@@ -1266,7 +1266,7 @@ function KbdKey(props: { label: Source<string> }): Element {
   );
 }
 
-// Accordee icon-only ghost button: transparent at rest, `sidebarActive` on hover, scale-95 press,
+// Icon-only ghost button: transparent at rest, `sidebarActive` on hover, scale-95 press,
 // 40% when disabled. The one icon button of the app; `sm` fits 30px card headers.
 function IconButton(props: {
   icon: Source<string>;
@@ -1308,7 +1308,7 @@ function IconButton(props: {
   );
 }
 
-// Accordee segmented control: 28px hairline track, 2px inset, `sidebarActive` segment. With a fixed
+// Segmented control: 28px hairline track, 2px inset, `sidebarActive` segment. With a fixed
 // `width` the segments split it evenly and one indicator springs between them; without it each
 // segment hugs its label.
 function SegmentedControl<T extends string | number>(props: {
@@ -1477,7 +1477,7 @@ function SecondaryButton(props: {
   );
 }
 
-// Accordee switch toggle (32x18 track + smooth sliding thumb).
+// Switch toggle (32x18 track + smooth sliding thumb).
 function ToggleSwitch(props: {
   checked: Source<boolean>;
   onToggle: () => void;
@@ -1525,7 +1525,7 @@ function basename(path: string): string {
   return parts.length > 0 ? parts[parts.length - 1] : path;
 }
 
-// Skeleton blocks pulse in step, like the loading placeholders of Accordee's dashboard.
+// Skeleton blocks pulse in step as loading placeholders.
 function skeletonPaint(color: number, radius: number = radii.sm): Paint {
   return {
     radius,
@@ -1540,7 +1540,7 @@ function skeletonPaint(color: number, radius: number = radii.sm): Paint {
   };
 }
 
-// Accordee dropdown-menu content: radius 10, padding 6, hairline border, shadow-xl,
+// Dropdown-menu content: radius 10, padding 6, hairline border, shadow-xl,
 // fade-in zoom-in-95 slide-in-from-<side>-2 over 200ms --ease-smooth.
 function MenuPanel(props: {
   open: Signal<boolean>;
@@ -1567,7 +1567,7 @@ function MenuPanel(props: {
         edge: palette().border,
         edgeWidth: spacing.hairline,
         shadows: [shadows.menu, shadows.menuTight],
-        ...accordeeMenuMotion(motionSide),
+        ...menuMotion(motionSide),
       })}
     >
       <Column style={{ gap: 1 }}>{props.children}</Column>
@@ -1687,7 +1687,7 @@ function SessionMenuButton(props: {
 // `DropdownMenuItem`: 32px row, 16px icon + 13px label, panel hover, optional check / shortcut.
 function MenuItem(props: {
   label: Source<string>;
-  // Second muted line (Accordee "Quick chat with" rows: name + role); makes the row two-line.
+  // Second muted line (name + role); makes the row two-line.
   description?: Source<string>;
   icon?: Source<string>;
   image?: Source<string>;
@@ -1790,7 +1790,7 @@ function MenuItem(props: {
   );
 }
 
-// Accordee tooltip: inverted foreground bubble with a caret, 12px label, optional muted detail and
+// Tooltip: inverted foreground bubble with a caret, 12px label, optional muted detail and
 // shortcut chips ("Inbox [G] then [I]"); fades + zooms in from the anchor side in 150ms.
 function HintTooltip(props: {
   label: Source<string>;
@@ -1927,7 +1927,7 @@ function HintTooltip(props: {
           const offset = edge > 0 ? Math.max(clearance, Math.min(edge - clearance, p.anchorOffset)) : p.anchorOffset;
           placement.value = { side: p.side, anchorOffset: offset };
         }}
-        paint={() => ({ ...accordeeTooltipMotion(placedSide()), a11y: { role: "tooltip" } })}
+        paint={() => ({ ...tooltipMotion(placedSide()), a11y: { role: "tooltip" } })}
       >
         <Dynamic value={placedSide}>
           {(at) => {

@@ -19,7 +19,7 @@ Antes de diseñar `icy`, se inspeccionó el código fuente de [`herdr`](https://
 
 - **Adopta:** la separación estado/runtime, `portable-pty` para PTY cross-platform (ConPTY en Windows desde el día 1), el aislamiento estricto de `#[cfg]` en `platform/`, y la futura arquitectura daemon/cliente + manifiestos de detección de agentes.
 - **Cambia:**
-  1. En lugar de una TUI en `ratatui`, `icy` usa una **ventana GPU nativa en JSNIR** (TSX compilado con TypeScript 7 sobre QuickJS + Taffy + cosmic-text + wgpu) con el sistema visual de **Accordee** (`DESIGN.md`).
+  1. En lugar de una TUI en `ratatui`, `icy` usa una **ventana GPU nativa en JSNIR** (TSX compilado con TypeScript 7 sobre QuickJS + Taffy + cosmic-text + wgpu) con su sistema de diseño propio (`DESIGN.md` y `app/theme.ts`).
   2. Para no depender de Zig en la Fase 0 ni en CI, `icy` encapsula el emulador VT tras el trait `icy_core::vt::VtEngine` e implementa `AlacrittyVt` sobre `alacritty_terminal` (100% Rust). Si más adelante se necesita `libghostty-vt`, se implementa otro backend para `VtEngine` sin tocar `session.rs` ni `icy-app`.
 
 ---
@@ -202,7 +202,7 @@ El sidebar, la paleta y los enlaces de la terminal usan `openBrowser`. Al pasar 
 
 | Fase | Alcance |
 | --- | --- |
-| **Fase 0 (actual)** | Workspace `icy-core` + `icy-app`, PTY (`portable-pty`), VT (`alacritty_terminal`), `links.rs`, shell TSX con diseño Accordee, visor read-only al clickear archivos, CI verde en Linux + Windows. |
+| **Estado actual** | Workspace `icy-core` + `icy-app`, PTY (`portable-pty`), VT (`alacritty_terminal`), `links.rs`, shell TSX en JSNIR, editor integrado, navegador CEF, updater, notificaciones y CI en Linux + Windows. |
 | **Fase 1** | Reconexión de terminales vivas por `interprocess` y `OSC 8`. Quedan la recuperación tras reiniciar el servidor y el tracking de `cwd` por `OSC 7`. |
 | **Fase 2** | Watcher `notify` por sesión, panel de archivos tocados + diff contra `git`, editor nativo editable en JSNIR (y apertura de spans exactos). |
 | **Fase 3** | Detección de estado de agentes por manifiestos (`Idle`/`Working`/`Blocked`), `OSC 7501`, extracción de to-dos desde hooks/transcripts. |

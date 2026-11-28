@@ -1,6 +1,6 @@
 // The active workspace's tabs, overview control, and launcher.
 
-// Accordee ghost button (`Memory`, `Share`, `Start from scratch`): 30px, icon 16 + 13px label.
+// Ghost button (`Memory`, `Share`, `Start from scratch`): 30px, icon 16 + 13px label.
 function GhostButton(props: {
   icon: Source<string>;
   label?: Source<string>;

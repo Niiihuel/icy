@@ -1,4 +1,4 @@
-// Sidebar update chip with an Accordee popover, release notes modal, and restart
+// Sidebar update chip with a popover, release notes modal, and restart
 // confirmation. Only visible when GitHub Releases reports a newer version or a download is staged.
 
 function updateBusy(): boolean {
@@ -286,9 +286,9 @@ function UpdateChip({ compact = false }: { compact?: boolean }): Element {
         background: updateFailed() ? palette().warningBg : accent().brandSoft,
         hover: { brightness: 1.1 },
         active: { scale: 0.97 },
-        starting: accordeeFadeUpMotion().starting,
+        starting: fadeUpMotion().starting,
         transitions: [
-          ...accordeeFadeUpMotion().transitions,
+          ...fadeUpMotion().transitions,
           smoothTransition("brightness", motion.fast),
           smoothTransition("scale", motion.fast),
         ],
@@ -453,7 +453,7 @@ function ReleaseNotesModal(): Element {
               radius: radii.xxl, background: chromeTint(palette().cardBg, glassChrome.surfaceAlpha), edge: palette().border,
               edgeWidth: spacing.hairline, shadows: [shadows.modal],
               a11y: { role: "dialog", label: "Release notes", modal: true },
-              ...accordeeDialogMotion(),
+              ...dialogMotion(),
             })}
           >
             <Column style={{ grow: 1, minHeight: 0, scroll: true }}>
@@ -626,7 +626,7 @@ function RestartConfirmModal(): Element {
               edge: palette().border,
               edgeWidth: spacing.hairline,
               shadows: [shadows.modal],
-              ...accordeeDialogMotion(),
+              ...dialogMotion(),
             })}
           >
             <Row style={{ align: "center", gap: 10 }}>

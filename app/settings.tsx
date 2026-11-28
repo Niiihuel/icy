@@ -1,4 +1,4 @@
-// Accordee "Settings" screen: full-window settings sidebar (Back to workspace, quick search,
+// "Settings" screen: full-window settings sidebar (Back to workspace, quick search,
 // grouped nav) and a centered content column with section headings over hairline cards.
 
 const SETTINGS_ACCENTS: AccentName[] = [
@@ -55,7 +55,7 @@ function currentSettingsPage(): SettingsPage {
   return SETTINGS_PAGES.find((p) => p.id === settingsTab.value) ?? SETTINGS_PAGES[0];
 }
 
-// Section heading (Accordee "Appearance") above a hairline card (radius 12, card background).
+// Section heading above a hairline card (radius 12, card background).
 // `flush` cards start with rows, whose top dividers then sit on the card edge.
 function SettingsCard(props: {
   title: Source<string>;
@@ -67,7 +67,7 @@ function SettingsCard(props: {
   const layout = settingsLayout;
   const stackHeading = () => narrowSettings() && props.right !== undefined;
   return (
-    <Column style={{ gap: layout.inset, shrink: 0 }} paint={accordeeFadeUpMotion()}>
+    <Column style={{ gap: layout.inset, shrink: 0 }} paint={fadeUpMotion()}>
       <Box style={() => ({
         direction: stackHeading() ? "column" : "row",
         align: stackHeading() ? "start" : "center",
@@ -250,7 +250,7 @@ function SettingsSidebar(): Element {
         shrink: 0, padding: [settingsLayout.fieldGap, settingsLayout.inset, settingsLayout.inset, settingsLayout.inset],
         gap: spacing.unit / 2,
       })}
-      paint={() => ({ background: windowUnderlay(palette().sidebarBg), ...accordeeFadeUpMotion() })}
+      paint={() => ({ background: windowUnderlay(palette().sidebarBg), ...fadeUpMotion() })}
     >
       <Row
         style={{ height: 28, padding: [0, 8, 0, 6], align: "center", gap: 8, shrink: 0 }}
@@ -753,7 +753,7 @@ function SettingsView(): Element {
                     {() => (
                       <Row
                         style={{ height: 36, padding: [0, 12, 0, 12], align: "center", gap: 8 }}
-                        paint={() => ({ radius: radii.lg, background: palette().warningBg, ...accordeeFadeUpMotion() })}
+                        paint={() => ({ radius: radii.lg, background: palette().warningBg, ...fadeUpMotion() })}
                       >
                         <Glyph name="alert" size={15} color={() => palette().warningText} />
                         <Text

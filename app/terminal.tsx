@@ -625,7 +625,7 @@ function ImagePreviewCard(props: { path: () => string }): Element {
         edge: palette().border,
         edgeWidth: spacing.hairline,
         shadows: [shadows.menu, shadows.menuTight],
-        ...accordeeTooltipMotion("top"),
+        ...tooltipMotion("top"),
       })}
     >
       <Box
@@ -708,7 +708,7 @@ function UrlPreviewCard(props: { url: () => string; onHover: (inside: boolean) =
         edge: palette().border,
         edgeWidth: spacing.hairline,
         shadows: [shadows.menu, shadows.menuTight],
-        ...accordeeTooltipMotion("top"),
+        ...tooltipMotion("top"),
       })}
     >
       <Row style={{ gap: layout.headerGap, align: "center", padding: [0, spacing.unit, 0, spacing.unit] }}>
@@ -792,7 +792,7 @@ function CodePreviewCard(props: {
         edge: palette().border,
         edgeWidth: spacing.hairline,
         shadows: [shadows.menu, shadows.menuTight],
-        ...accordeeTooltipMotion("top"),
+        ...tooltipMotion("top"),
       })}
     >
       <Column

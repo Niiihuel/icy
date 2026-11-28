@@ -1,5 +1,5 @@
-// Accordee design tokens mapped to JSNIR primitives. Colors are 0xRRGGBBAA.
-// Source of truth: design/accordee-tokens.css, design/reference/accordee/raw/1tyd3ebsyb3wb.css & DESIGN.md.
+// icy design tokens mapped to JSNIR primitives. Colors are 0xRRGGBBAA.
+// Source of truth: DESIGN.md.
 
 interface ThemePalette {
   appBg: number;
@@ -318,7 +318,7 @@ const typeScale = {
 const fontWeights = {
   light: 300,
   normal: 400,
-  // Accordee caps emphasis at a medium weight; Inter-Medium (500) is the embedded match.
+  // Emphasis caps at a medium weight; Inter-Medium (500) is the embedded match.
   medium: 500,
   semibold: 500,
   bold: 500,
@@ -374,7 +374,7 @@ const quietControlLayout = {
   gap: spacing.unit,
 };
 
-// One icon-button scale: `sm` for in-card headers and dense toolbars, `md` = Accordee `size-button`.
+// One icon-button scale: `sm` for in-card headers and dense toolbars, `md` = `size-button`.
 const iconButtonLayout = {
   sm: { size: spacing.unit * 6, icon: 14 },
   md: { size: spacing.button, icon: 16 },
@@ -399,7 +399,7 @@ const tooltipLayout = {
   layer: 1000,
 };
 
-// Accordee control states (verified in the served CSS): `hover:opacity-90`, `disabled:opacity-40`,
+// Control states: `hover:opacity-90`, `disabled:opacity-40`,
 // `active:scale-[0.98]` on labelled buttons and `active:scale-95` on icon-only buttons.
 const controlState = {
   hoverOpacity: 0.9,
@@ -672,7 +672,7 @@ const archivedLayout = {
   icon: 20,
 };
 
-// Review uses the same compact table rhythm as Accordee, with room for a path subtitle.
+// Review uses a compact table rhythm with room for a path subtitle.
 // Review › Changes | Graph share one minimal, single-line rhythm with the git graph.
 const reviewLayout = {
   inset: spacing.unit * 2,
@@ -976,7 +976,7 @@ function metricsProviderColor(provider: ChartProvider): number {
   return p.charts?.providers?.[provider] ?? mixColor(color, accent().brand, metricsColorMix.provider);
 }
 
-// Accordee workspace avatar gradients (`.ws-avatar` blurred blobs), picked by name hash.
+// Workspace avatar gradients (blurred blobs), picked by name hash.
 const avatarGradients: [number, number][] = [
   [0xf472b6ff, 0x94a3b8ff],
   [0xfda4afff, 0xfb7185ff],
@@ -1124,9 +1124,9 @@ function smoothTransition(property: Property, duration = motion.base): Transitio
   };
 }
 
-// Exact Accordee Radix/shadcn menu & popover entrance:
-// animate-in fade-in-0 zoom-in-95 slide-in-from-<side>-2 (8px), 200ms --ease-smooth.
-function accordeeMenuMotion(side: "top" | "bottom" | "left" | "right" = "bottom"): {
+// Menu & popover entrance:
+// fade-in-0 zoom-in-95 slide-in-from-<side>-2 (8px), 200ms --ease-smooth.
+function menuMotion(side: "top" | "bottom" | "left" | "right" = "bottom"): {
   starting: Starting;
   transitions: Transition[];
 } {
@@ -1149,9 +1149,9 @@ function accordeeMenuMotion(side: "top" | "bottom" | "left" | "right" = "bottom"
   };
 }
 
-// Exact Accordee dialog/modal entrance:
+// Dialog/modal entrance:
 // fade-in-0 zoom-in-[0.98] y: 8->0, 300ms (--motion-panel) --ease-smooth.
-function accordeeDialogMotion(): {
+function dialogMotion(): {
   starting: Starting;
   transitions: Transition[];
 } {
@@ -1165,8 +1165,8 @@ function accordeeDialogMotion(): {
   };
 }
 
-// Exact Accordee tooltip entrance: fade-in-0 zoom-in-95 slide-in 4px from the anchor, 150ms (--motion-fast).
-function accordeeTooltipMotion(side: Side = "top"): {
+// Tooltip entrance: fade-in-0 zoom-in-95 slide-in 4px from the anchor, 150ms (--motion-fast).
+function tooltipMotion(side: Side = "top"): {
   starting: Starting;
   transitions: Transition[];
 } {
@@ -1190,8 +1190,8 @@ function accordeeTooltipMotion(side: Side = "top"): {
   };
 }
 
-// Accordee panel/card fade-in-up entrance: opacity 0->1, y 6->0, 240ms (--motion-enter).
-function accordeeFadeUpMotion(): {
+// Panel/card fade-in-up entrance: opacity 0->1, y 6->0, 240ms (--motion-enter).
+function fadeUpMotion(): {
   starting: Starting;
   transitions: Transition[];
 } {
@@ -1206,7 +1206,7 @@ function accordeeFadeUpMotion(): {
 
 const themeMode = signal<"dark" | "light">("dark");
 const themeAccent = signal<AccentName>("blue");
-const activeThemeId = signal<string>("accordee-dark");
+const activeThemeId = signal<string>("icy-dark");
 const themesList = signal<ResolvedThemeItem[]>([]);
 const themesDirPath = signal<string>("~/.config/icy/themes");
 const densityMode = signal<DensityMode>("comfortable");

@@ -390,7 +390,7 @@ function LauncherFolders(props: { cwd: string; target: LauncherTarget; back: () 
       </LauncherSearchBar>
       {/* Folders and the confirm bar share one floating panel under the search bar. */}
       <Column style={{ grow: 1, minHeight: 0, clip: true }} onPress={() => {}}
-        paint={() => ({ ...floatingSurface(true), ...accordeeMenuMotion("top") })}>
+        paint={() => ({ ...floatingSurface(true), ...menuMotion("top") })}>
       <Row style={{ grow: 1, minHeight: 0 }}>
         <Show when={() => launcherWidth() >= layout.compactAt} style={{ shrink: 0 }}>
           {placesColumn}

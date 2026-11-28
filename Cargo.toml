@@ -6,6 +6,9 @@ resolver = "2"
 version = "0.1.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
+authors = ["Niiihuel"]
+repository = "https://github.com/Niiihuel/icy"
+description = "Agent-first terminal workspace and IDE built in Rust with a native JSNIR UI"
 
 [profile.dev]
 debug = "line-tables-only"

@@ -151,6 +151,8 @@ jobs:
 
       - name: Build release binary
         working-directory: icy
+        env:
+          ICY_BUNDLE_RELEASE: "1"
         run: cargo build --release --locked -p icy-app
 
       - name: Offscreen smoke test (Unix)
@@ -189,6 +191,7 @@ jobs:
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
           cp "${{ matrix.bin }}" "$dist/"
+          cp icy/LICENSE icy/assets/fonts/Inter-LICENSE.txt icy/assets/fonts/OFL.txt "$dist/"
           for f in "$CEF_PATH"/*; do
             case "$(basename "$f")" in
               include|cmake|libcef_dll|CMakeLists.txt|*.lib) ;;

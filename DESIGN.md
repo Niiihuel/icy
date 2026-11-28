@@ -1,6 +1,6 @@
-# Sistema de Diseño de icy (Patrón Accordee)
+# Sistema de Diseño de icy
 
-Este documento fija el lenguaje visual de **icy**, extraído de [`https://demo.accordee.app/`](https://demo.accordee.app/) y adaptado al runtime nativo **JSNIR** (`app/theme.ts`).
+Este documento fija el lenguaje visual propio de **icy**, implementado sobre el runtime nativo **JSNIR** (`app/theme.ts`).
 
 > **Regla obligatoria:** Cualquier componente nuevo en `app/*.tsx` debe tomar todos sus valores (colores, radios, espaciados, pesos, sombras, duraciones y curvas) desde [app/theme.ts](app/theme.ts) y este documento. No se permiten valores hexadecimales ni medidas sueltas fuera del sistema.
 
@@ -20,7 +20,7 @@ Este documento fija el lenguaje visual de **icy**, extraído de [`https://demo.a
 
 ## 2. Colores (Dark por defecto y Light)
 
-Todos los tokens literales están preservados en [design/accordee-tokens.css](design/accordee-tokens.css) y convertidos a `0xRRGGBBAA` en [app/theme.ts](app/theme.ts).
+Todos los tokens están definidos en `0xRRGGBBAA` dentro de [app/theme.ts](app/theme.ts).
 
 | Token CSS | Dark (default) | `theme.ts` (Dark) | Light | `theme.ts` (Light) | Uso |
 | --- | --- | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ En modos con color, `--ac-brand-soft` y `--ring` usan `color-mix(in oklab, var(-
 - **Sans UI:** `Inter` (`Jurui/assets/fonts/Inter-Regular.ttf`, `Inter-SemiBold.ttf` + `assets/fonts/Inter-Medium.ttf` v4.0)
 - **Monospace (terminal / visor / `kbd`):** `Geist Mono` (`assets/fonts/GeistMono-Regular.ttf` + `GeistMono-SemiBold.ttf` v1.9 para negritas de terminal)
 - **Escala:** `micro: 10`, `tiny: 11`, `caption: 12`, `label: 13`, `body: 14`, `subtitle: 15`, `title: 16`, `headingSm: 18`, `heading: 20`, `metric: 24`, `displaySm: 26`, `display: 30`.
-- **Pesos:** `light: 300`, `normal: 400`, `medium / semibold / bold: 500`. Accordee usa `440` sobre Inter variable; JSNIR solo resuelve pesos de fuentes embebidas, y un peso sin archivo cae a otra familia (antes `440` se renderizaba en Geist Mono), por eso se embebe `Inter-Medium` (500).
+- **Pesos:** `light: 300`, `normal: 400`, `medium / semibold / bold: 500`. JSNIR solo resuelve pesos de fuentes embebidas, y un peso sin archivo cae a otra familia (antes `440` se renderizaba en Geist Mono), por eso se embebe `Inter-Medium` (500).
 
 ### Espaciado y Geometría (`spacing`, `radii`)
 
@@ -105,7 +105,7 @@ Capas (`z-index`): sticky `1..3`, resizers `5`, popovers/drawers `66..70`, modal
 | **Tabs (`.detail-tab`)** | Texto `--ac-text-muted`, hover `--ac-text-secondary`, `[aria-selected=true]` `--ac-text-primary` peso `440`, indicador inferior `1px` con escala X (`250ms ease-smooth`). | Reservado para tabs de sesiones / diffs / preview en Fase 1–2. |
 | **Tablas / Filas (`.crm-table`)** | Celdas `40px` (`32px` compact, `52px` comfortable), padding `0 12px`, borde `.5px solid var(--ac-border)`, hover `--ac-panel-bg`, seleccionada `--ac-sidebar-active`. | Aplicable en lista de archivos tocados, to-dos y tabla de modelos/agentes (Fase 5). |
 | **Checkbox (`.crm-check`)** | `16x16`, radio `4px`, borde `.5px`, checked `--ac-text-primary`, focus outline `2px solid #8b5cf6`. | Reservado para lista de to-dos y filtros de métricas. |
-| **Scrollbars** | Ocultos por defecto en Accordee (`scrollbar-width: none`); en `icy` el scroll nativo de JSNIR se mantiene discreto sobre `appBg` / `panelBg`. | `scroll: true` en lista de sesiones, terminal y visor. |
+| **Scrollbars** | El scroll nativo de JSNIR se mantiene discreto sobre `appBg` / `panelBg`. | `scroll: true` en lista de sesiones, terminal y visor. |
 
 ---
 
@@ -113,7 +113,7 @@ Capas (`z-index`): sticky `1..3`, resizers `5`, popovers/drawers `66..70`, modal
 
 Todo botón, pestaña y menú de `app/` usa estos componentes y tokens. No se crean variantes locales.
 
-- **Bordes:** siempre `spacing.hairline` (`0.5px`). Accordee fuerza `.border{border-width:.5px!important}` y lo mismo en `.border-t/b/l/r/x/y`, así que no existen bordes de `1px`. Solo la selección o un destino de arrastre usan `2px`, y el anillo del avatar usa `1.5px`. Los separadores de menú y del rail son `h-px` (`1px` de alto, relleno `border`).
+- **Bordes:** siempre `spacing.hairline` (`0.5px`), así que no existen bordes de `1px` en tarjetas o controles. Solo la selección o un destino de arrastre usan `2px`, y el anillo del avatar usa `1.5px`. Los separadores de menú y del rail son `h-px` (`1px` de alto, relleno `border`).
 - **Hover de borde:** `hoverBorder()` en `theme.ts` es `color-mix(in oklab, var(--ac-text-muted) 40%, transparent)` (`hover:border-textMuted/40`). Lo usan las tarjetas y `SecondaryButton`.
 - **Estados (`controlState`):** el primario usa `hover` `opacity .9`. Cualquier control deshabilitado queda en `opacity .4`. Al presionar, los botones con texto usan `scale .98` y los de solo ícono `scale .95`.
 - **`IconButton`:** es el único botón de ícono. Está transparente en reposo, usa `sidebarActive` en hover, radio `6px`, glifo `textSecondary` → `textPrimary` y tooltip con atajo. `md` mide `30px` con glifo de `16px`. `sm` mide `24px` con glifo de `14px` y es para headers de card de `30px` y barras densas. Con `highlighted` usa `brandSoft` + `brandText`.
@@ -129,20 +129,7 @@ Todo botón, pestaña y menú de `app/` usa estos componentes y tokens. No se cr
 
 ---
 
-## 7. Cómo actualizar la referencia local
-
-Las capturas y archivos CSS crudos viven bajo `design/reference/` (ignorado en Git porque este repositorio es público). Para volver a descargar el HTML y CSS de `https://demo.accordee.app/` y regenerar `design/accordee-tokens.css`:
-
-```bash
-bash design/fetch-reference.sh
-node design/tools/extract-tokens.mjs
-```
-
----
-
-## 8. Especificación detallada de componentes medidos en `demo.accordee.app`
-
-> **Nota metodológica:** Se inspeccionó `https://demo.accordee.app/` en modo Dark y Light junto con sus temas (`Neutral`, `Blue`, `Violet`, `Rose`, `Orange`, `Green`, `Teal`), fuentes y densidad (`Comfortable`/`Compact`). Como el sandbox del navegador deshabilita `page.evaluate()` / `$eval`, los estilos exactos se resolvieron cruzando clases DOM reales, atributos de estado, `boundingBox()` medidos en pantalla y los bundles CSS servidos.
+## 7. Especificación detallada de componentes
 
 ### Sidebar e ítems de navegación
 - **Sidebar (`app-sidebar`):** ancho expandido `196px`, `padding: 8px 4px`, fondo `--ac-sidebar-bg` (`#0f0f10` dark / `#fafafa` light), sin borde derecho en `modern` layout (`border-right-width: 0`).
@@ -166,7 +153,7 @@ node design/tools/extract-tokens.mjs
 - **Tablas (`.crm-table`):** `border-bottom: 0.5px solid var(--ac-border)`, `border-right: 0.5px solid var(--ac-border)`, filas `40px` (`32px` compact), `tfoot 44px` (`36px` compact), `padding: 0 12px`. `hover` → `--ac-panel-bg`; `selected` → `--ac-sidebar-active`.
 - **Tabs de filtro & Segmented Control:** filtros `height: 28px`, `border-radius: 6px`, `padding: 4px 10px`, seleccionado (`aria-selected`) con `--ac-panel-bg` + borde `.5px` en `--ac-text-primary`. Segmented control con contenedor `height: 28px`, `padding: 2px`, ítems `23px`, `12px`, `border-radius: 4px–5px`.
 - **Dropdown Menu:** `border-radius: 10px`, `padding: 6px`, `border: .5px solid var(--ac-border)`, `shadow-xl` (`0 20px 25px -5px` + `0 8px 10px -6px`). Ítems `height: 32px`, `padding: 0 8px`, `gap: 10px`, `13px`, `hover/focus-visible` → `--ac-panel-bg` + `--ac-text-primary`.
-- **Modales (`Themes`, `Search`):** en Accordee son una tarjeta de `border-radius: 16px` con anchos `480px` / `700px` y sombra profunda. icy los reemplaza por el chrome flotante (principio 5): barra de búsqueda y panel de resultados separados, con `floatingSurface()` y el fondo `backdrop` que aparece y se va en `150ms`.
+- **Modales (`Themes`, `Search`):** chrome flotante (principio 5): barra de búsqueda y panel de resultados separados, con `floatingSurface()` y el fondo `backdrop` que aparece y se va en `150ms`.
 - **Tooltips (`HintTooltip` en `app/ui.tsx`):** fondo invertido `--foreground` (`#fafafa` dark / `#09090b` light), texto `--background`, `border-radius: 6px`, alto `26px`, `padding: 0 8px`, `12px`. Flecha (`glyph:caret-*`) apuntando al ancla, detalle opcional atenuado y chips de atajo (`18px`, fondo `tooltipKbdBg`) con separador `then` (p. ej. `Inbox [G] then [I]`). Entrada `fade-in-0 zoom-in-95` + desplazamiento `4px` desde el lado del ancla en `150ms --ease-smooth`. Solo se muestran atajos reales (`Ctrl+⇧+T/N/D/M`, ver `window.rs`).
 - **Menús (`MenuPanel`, `MenuLabel`, `MenuItem`, `MenuSeparator`):** panel `--popover` (`--ac-app-bg`), borde `.5px`, radio `10px`, `padding: 6px`, sombra `shadow-xl`; label en mayúsculas `11px` muted con `letter-spacing: .04em`; ítems `32px`, ícono `16px` + texto `13px`, `gap: 10px`, seleccionado/hover `--ac-panel-bg`, check a la derecha; separador `1px` a sangre completa.
 - **Sidebar compacta (rail):** ancho `52px`, botones `36x36` radio `8px`, íconos `18px`, divisores `18x1px`, tooltips a la derecha con atajo. Se alterna con el botón `panel-left`; el host recibe `sidebarWidth` para recalcular columnas/filas del PTY.
@@ -176,7 +163,7 @@ node design/tools/extract-tokens.mjs
 
 ### Ícono de la aplicación
 
-Tres carámbanos asimétricos forman una sola silueta. Las facetas usan `textPrimary` y el azul de Accordee. El fondo redondeado combina `panelBg` y `appBg` del tema oscuro. El SVG se usa en Settings, la ventana y el lanzador de Linux. El ejecutable de Windows lleva una versión ICO de 16 a 256 px. [Ícono vectorial](assets/icons/icy.svg)
+Tres carámbanos asimétricos forman una sola silueta. Las facetas usan `textPrimary` y el azul del acento por defecto. El fondo redondeado combina `panelBg` y `appBg` del tema oscuro. El SVG se usa en Settings, la ventana y el lanzador de Linux. El ejecutable de Windows lleva una versión ICO de 16 a 256 px. [Ícono vectorial](assets/icons/icy.svg)
 
 El ICO se regenera a partir del SVG con este comando.
 
@@ -244,7 +231,7 @@ rsvg-convert -w 256 -h 256 assets/icons/icy.svg |
 ### Tooltip: flecha según la posición resuelta
 - `HintTooltip` usa el lado resuelto por `Popover` para orientar la flecha y `anchorOffset` para centrarla sobre el ancla, con margen para los radios de las esquinas. La base de la flecha se superpone `1px` al borde de la burbuja y comparte su color y transición.
 
-### Menú de dos líneas (Accordee "Quick chat with")
+### Menú de dos líneas
 - `MenuItem` con `description`: ícono `22px`, nombre `14px` primario + rol `13px` muted, `padding: 7px 10px 7px 8px`. El menú `New session ▾` lista cada CLI con su descripción, luego `Plain shell` y `Manage agents` (abre Settings → CLIs). El segmento chevron del split button usa `--ac-sidebar-active` en hover/abierto.
 
 ### Títulos e indicadores de estado
@@ -275,7 +262,7 @@ rsvg-convert -w 256 -h 256 assets/icons/icy.svg |
 - Click: abre el visor de imágenes con todas las imágenes de esa pantalla como stepper (nombre del archivo en la barra). El host resuelve la ruta contra el cwd de la sesión, acepta solo esas extensiones y archivos regulares ≤ 32 MiB, y decodifica en un hilo (PNG/JPEG/GIF/WebP vía resvg, SVG nativo; tamaño por cabecera en `icy-core::graphics::image_dimensions`).
 
 ### Previsualizador de código y diffs en la salida de los CLI
-- Hover sobre el enlace a un archivo resuelto o a una edición/diff del CLI (`220ms`): card flotante (`480px`, misma superficie Accordee que la vista previa de imágenes, `codePreviewLayout` en `theme.ts`) con un recorte de hasta `14` líneas en Geist Mono `11.5px` con resaltado de sintaxis (`icy-core::syntax`).
+- Hover sobre el enlace a un archivo resuelto o a una edición/diff del CLI (`220ms`): card flotante (`480px`, misma superficie que la vista previa de imágenes, `codePreviewLayout` en `theme.ts`) con un recorte de hasta `14` líneas en Geist Mono `11.5px` con resaltado de sintaxis (`icy-core::syntax`).
 - Para archivos enfoca la ventana alrededor de `:línea` (con 3 líneas de contexto y marca de acento en la fila objetivo); para diffs enfoca el cambio principal con fondos `diffAddBg`/`diffDelBg`, barra lateral de `3px` y estadísticas `+N −M`.
 - Click: cierra la vista previa y abre directamente el panel completo en el tiling (`TilePane` / `DocView`) con virtualización, contexto plegado y acciones completas (`View file`, `View full diff`, `Pin pane`, `Reload`, `Open in…`, fullscreen).
 
@@ -290,7 +277,7 @@ Files, Review, Overview, Browser, cada archivo y cada diff son ventanas del mism
 - **Una sola fila de pestañas:** una pestaña por ventana en orden de lectura del tiling (columnas de izquierda a derecha, panes de arriba abajo). Terminales con el ícono del CLI; el resto con su glifo (`folder`, `file-diff`, `article`, `file-code`). `Ctrl+Tab` recorre todas.
 - **Card de ventana:** igual que la de terminal (radio `10px`, `appBg`, `ring` + sombra al enfocar). Header `30px` con glifo `14px`, título con fade al desbordar y `+N −M` en diffs y Review; las acciones (`View diff/View file`, `Pin pane`, `Reload`, `Open in…`, `Fullscreen pane`, `Close`) se montan al hover o mientras el menú `Open in…` está abierto, para que una columna angosta conserve el título. Cuando un archivo o diff está fijado (`Pin pane`), muestra un indicador `pin` en `brandText` en reposo. La ruta completa del archivo enfocado va en el header de la página.
 - **Abrir cosas:** Files / Review / Overview son ventanas únicas (se enfocan si ya existen; el botón o atajo cierra la que tiene foco). Los archivos y diffs sin fijar reutilizan la ventana de vista previa del proyecto; al fijar un pane (`Pin pane`), el siguiente archivo o diff se abre en una nueva columna al lado sin pisarlo. Los fragmentos del CLI tienen su propia vista previa, independiente de Review.
-- **Abrir en IDE externo (`Open in…`):** menú Accordee (`MenuPanel`) presente en el header de archivos/diffs (abre en `:línea:columna` o en el primer cambio del diff) y en el menú `⋮` de cada proyecto en el sidebar (abre la carpeta). Lista los IDEs detectados por el SO (`icy-core::platform::detect_editors`) con sus íconos, marca y prioriza el último usado (`preferredEditor` en `config.json`), e incluye `System default`, `Show in file manager` y `Copy path`.
+- **Abrir en IDE externo (`Open in…`):** menú (`MenuPanel`) presente en el header de archivos/diffs (abre en `:línea:columna` o en el primer cambio del diff) y en el menú `⋮` de cada proyecto en el sidebar (abre la carpeta). Lista los IDEs detectados por el SO (`icy-core::platform::detect_editors`) con sus íconos, marca y prioriza el último usado (`preferredEditor` en `config.json`), e incluye `System default`, `Show in file manager` y `Copy path`.
 - **Abrir ventanas:** paleta del header (`+`, `Ctrl+Shift+P`), atajos de Overview (`Ctrl+Shift+G`) y Files (`Ctrl+Shift+E`) o accesos a Files y Review en el sidebar.
 - **Mover ventanas arrastrando (niri interactive move / Hyprland `movewindow`):** se arrastra el header de la card (cursor `grab`) o su pestaña; pasados `6px` empieza el arrastre. Un fantasma `240×34` (glifo/ícono + título, sombra `popover`) sigue al puntero y la ventana original queda al `35%`. El destino se marca con el *insert hint* de niri: rectángulo `brandSoft` con borde `2px` de acento, radio `10px`, que se mueve con el resorte de layout. Cerca del borde de una columna (`22%` de su ancho, máx. `90px`) o sobre la fila de pestañas → franja de `56px` entre columnas (columna nueva ahí); en el centro de una columna → la mitad superior o inferior del pane bajo el puntero (se apila arriba o abajo, con alto repartido en partes iguales). Al soltar se aplica `icy-core::tiling::move_pane`; soltar sobre su propio lugar no hace nada. Deshabilitado en Focus (pantalla completa) y con una sola ventana.
 - **Rendimiento.** Código, diff, árbol y Review usan `LazyRows` para montar solo las filas cercanas al viewport (±`600px`). El árbol y Review calculan los desplazamientos con la altura fija de sus filas. El código y el diff usan un índice de alturas estimadas según el ancho y conservan la longitud calculada de cada línea entre redimensionamientos. El rango visible se reconcilia al cruzar una fila. Los archivos y diffs se pueden recorrer completos, incluidos los cambios después de la línea 20 000.
@@ -319,12 +306,9 @@ Files, Review, Overview, Browser, cada archivo y cada diff son ventanas del mism
 - Los menús flotantes desenfocan el contenido debajo del menú. Los modales y la paleta aplican el desenfoque en el fondo común y dibujan encima superficies teñidas. El tinte, el borde y el texto dan contraste sobre el escritorio. [Materiales de Fluent](https://learn.microsoft.com/en-us/windows/apps/design/style/acrylic) · [Materiales de Apple](https://developer.apple.com/design/human-interface-guidelines/materials)
 - CLIs & Agents incluye Desktop notifications, con interruptores independientes para fin de tarea, solicitudes de aprobación o entrada y filtro por foco. Send test envía un aviso de prueba y muestra el resultado en la misma fila.
 
-### Capturas locales (gitignored en `design/reference/accordee/captures/`)
-Se guardaron las capturas de referencia en Light y Dark para Ask Rune, Themes, Search Modal, Quick Chat, Dashboard, Inbox, Tasks (Cards y List), Invoices y Settings (`General` y `Preferences`). Para volver a generar la referencia en local, ejecutar `bash design/fetch-reference.sh`.
-
 ## Métricas de agentes
 
-La vista usa Inter en el encabezado, los controles, los ejes y las tablas. Las tarjetas de indicadores siguen el patrón Accordee de 144 px, radio de 8 px y borde hairline. Las gráficas y los desgloses pasan a una columna cuando el área disponible se reduce, y el contenido se limita a `1360px` en ventanas anchas. Las filas respetan la densidad seleccionada en Appearance.
+La vista usa Inter en el encabezado, los controles, los ejes y las tablas. Las tarjetas de indicadores tienen 144 px, radio de 8 px y borde hairline. Las gráficas y los desgloses pasan a una columna cuando el área disponible se reduce, y el contenido se limita a `1360px` en ventanas anchas. Las filas respetan la densidad seleccionada en Appearance.
 
 Al hacer scroll, el contenido se funde con el fondo del encabezado fijo mediante un degradado de hasta `24px` en el borde superior.
 

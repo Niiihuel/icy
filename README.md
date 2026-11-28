@@ -1,8 +1,17 @@
 # icy
 
+[![CI](https://github.com/Niiihuel/icy/actions/workflows/ci.yml/badge.svg)](https://github.com/Niiihuel/icy/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Niiihuel/icy?label=release&color=3b82f6)](https://github.com/Niiihuel/icy/releases)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.99.1-orange.svg?logo=rust)](rust-toolchain.toml)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey.svg)](#requisitos-locales)
+[![UI Engine](https://img.shields.io/badge/UI-JSNIR%20(TSX%20%2B%20wgpu)-6366f1.svg)](https://github.com/Niiihuel/jsnir)
+
 **icy** es un workspace e IDE **terminal-first y agent-first** construido en Rust sobre el motor nativo **JSNIR** (TSX en QuickJS + layout Taffy + renderizado GPU wgpu, sin WebView).
 
 Combina el enfoque de múltiples terminales para agentes CLI de [`herdr`](https://herdr.dev/) con vistas previas para inspeccionar archivos, líneas de error y enlaces de la terminal dentro del mismo entorno.
+
+![Workspace de icy](assets/screenshots/icy-workspace.png)
 
 ## Estado actual
 

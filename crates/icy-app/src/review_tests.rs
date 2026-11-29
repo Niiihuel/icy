@@ -5029,12 +5029,9 @@ fn new_text_tops(before: &Frame, after: &Frame, name: &str) -> Vec<f32> {
 #[test]
 fn workspace_switcher_keeps_the_selection_centred_and_opens_the_picked_workspace() {
     let (mut host, rx) = two_workspace_host("");
-    let mut key = |action: &str| {
-        host.push(json!({"view": "modalKey", "data": action}).to_string());
-        frame(&mut host)
-    };
-    let closed = key("noop");
-    let opened = key("workspace.switcher");
+    let closed = frame(&mut host);
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    let opened = frame(&mut host);
     // The modal blurs the workspace under it (JSNIR `paint.backdropBlur`).
     assert!(
         opened
@@ -5051,18 +5048,150 @@ fn workspace_switcher_keeps_the_selection_centred_and_opens_the_picked_workspace
     );
     assert!(second[0] > first[0], "{first:?} {second:?}");
 
-    // The wheel slides the list: the newly selected row takes the centre the first one had.
-    let moved = key("down");
+    // The wheel slides between positions before the new selection takes the old centre.
+    workspace_switcher_key(&mut host, "down");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut slid = false;
+    while !slid && Instant::now() < deadline {
+        host.poll();
+        let moving = host.frame(640., 800., 1., 4096);
+        assert!(host.dev_error().is_none(), "{:?}", host.dev_error());
+        slid = new_text_tops(&closed, &moving, "beta")
+            .iter()
+            .any(|top| *top > first[0] + 1. && *top < second[0] - 1.);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(slid, "the selected row must travel through the wheel, not jump");
+    let moved = frame(&mut host);
     let centred = new_text_tops(&closed, &moved, "beta");
     assert!(
         centred.iter().any(|top| (top - first[0]).abs() < 1.),
         "{first:?} {centred:?}"
     );
 
-    key("enter");
+    workspace_switcher_key(&mut host, "enter");
+    frame(&mut host);
     let requests: Vec<_> = rx.try_iter().collect();
     assert!(requests.contains(&json!({"type": "focusWorkspace", "index": 1})));
     assert!(requests.contains(&json!({"type": "paletteKeys", "on": false})));
+}
+
+fn workspace_switcher_key(host: &mut Host, action: &str) {
+    host.push(json!({"view": "modalKey", "data": action}).to_string());
+}
+
+#[test]
+fn workspace_switcher_draws_a_centered_canvas_first_card() {
+    let (mut host, _rx) = two_workspace_host("");
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    let opened = frame(&mut host);
+    assert!(opened.items.iter().any(|item| matches!(item,
+        Item::Backdrop { rect: [left, top, width, height], blur, .. }
+            if (*width - 520.).abs() < 1. && (*blur - 16.).abs() < 0.1
+                && (left + width / 2. - 320.).abs() < 1.
+                && (top + height / 2. - 400.).abs() < 1.
+    )), "expected a centered glass card behind the switcher");
+}
+
+#[test]
+fn workspace_switcher_dims_and_blurs_the_entire_workspace() {
+    let (mut host, _rx) = two_workspace_host("");
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    let opened = frame(&mut host);
+    assert!(opened.items.iter().any(|item| matches!(item,
+        Item::Backdrop { rect, blur, .. } if *rect == [0., 0., 640., 800.] && (*blur - 24.).abs() < 0.1
+    )));
+    assert!(opened.items.iter().any(|item| matches!(item,
+        Item::Fill { rect, top, .. } if *rect == [0., 0., 640., 800.] && *top == [0, 0, 0, 153]
+    )), "expected the Canvas First dim at its full theme alpha");
+}
+
+fn workspace_switcher_glides(host: &mut Host) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        host.poll();
+        let rendered = host.frame(640., 800., 1., 4096);
+        assert!(host.dev_error().is_none(), "{:?}", host.dev_error());
+        let mut layers = Vec::new();
+        for item in &rendered.items {
+            match item {
+                Item::PushLayer { opacity, .. } => layers.push(*opacity),
+                Item::PopLayer => {
+                    layers.pop();
+                }
+                Item::Text { text, zoom, .. }
+                    if text == "Navigate" && *zoom > 1.01
+                        && layers.iter().any(|opacity| *opacity > 0. && *opacity < 1.) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !host.busy() && !rendered.animating {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn workspace_switcher_opens_with_a_fade_and_overscale() {
+    let (mut host, _rx) = two_workspace_host("");
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    assert!(workspace_switcher_glides(&mut host), "entering card must fade and settle from above unit scale");
+    assert!(text_top(&frame(&mut host), "Navigate").is_some());
+}
+
+#[test]
+fn workspace_switcher_closes_with_a_fade_and_overscale() {
+    let (mut host, _rx) = two_workspace_host("");
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    frame(&mut host);
+    workspace_switcher_key(&mut host, "escape");
+    assert!(workspace_switcher_glides(&mut host), "departing card must fade while scaling above unit scale");
+    assert!(!host.focused());
+    assert!(text_top(&frame(&mut host), "Navigate").is_none());
+}
+
+#[test]
+fn workspace_switcher_preserves_native_focus_search_and_dismissal() {
+    use jsnir::editor::{EditorEvent, PointSelection};
+
+    let (mut host, rx) = two_workspace_host("");
+    let requests = || {
+        rx.try_iter()
+            .filter(|request| request["type"] != "agentShortcutCount")
+            .collect::<Vec<_>>()
+    };
+    requests();
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    assert!(text_top(&frame(&mut host), "Switch workspace").is_some());
+    assert!(host.focused());
+    assert_eq!(requests(), [json!({"type": "paletteKeys", "on": true})]);
+
+    host.edit(&[EditorEvent::Insert("no such workspace".into())]);
+    assert!(text_top(&frame(&mut host), "No matching workspaces").is_some());
+    workspace_switcher_key(&mut host, "enter");
+    assert!(text_top(&frame(&mut host), "No matching workspaces").is_some());
+    assert!(host.focused());
+    assert!(requests().is_empty());
+
+    workspace_switcher_key(&mut host, "escape");
+    assert!(text_top(&frame(&mut host), "No matching workspaces").is_none());
+    assert!(!host.focused());
+    assert_eq!(requests(), [json!({"type": "paletteKeys", "on": false})]);
+
+    workspace_switcher_key(&mut host, "workspace.switcher");
+    assert!(text_top(&frame(&mut host), "Switch workspace").is_some());
+    assert_eq!(requests(), [json!({"type": "paletteKeys", "on": true})]);
+    host.pointer_move(Some([5., 5.]));
+    host.pointer_down(PointSelection::Place);
+    host.pointer_up();
+    assert!(text_top(&frame(&mut host), "Switch workspace").is_none());
+    assert!(!host.focused());
+    assert_eq!(requests(), [json!({"type": "paletteKeys", "on": false})]);
 }
 
 #[test]

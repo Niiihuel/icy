@@ -447,18 +447,22 @@ function workspaceRows(query: string): WorkspaceRow[] {
   })).filter((row) => paletteMatches(query, row.label, row.detail));
 }
 
-// The workspace switcher, as clean as the overview: the floating search bar and a wheel of one-line
-// rows whose selected row stays centred (outlined) while the list slides under it.
+// Canvas First pilot: the search field and selection wheel share one centered surface.
 function WorkspaceSwitcherBody(): Element {
   const layout = workspaceSwitcherLayout;
   const query = signal("");
   const cursor = signal(tilingState.value.activeWorkspace);
   const rows = () => workspaceRows(query.value.trim());
   const position = () => Math.max(0, rows().findIndex((row) => row.index === cursor.value));
-  const width = () => Math.min(layout.width, Math.max(0, viewportSize.value[0] - launcherLayout.margin * 2));
+  const width = () => Math.min(layout.width, Math.max(0, viewportSize.value[0] - layout.inset * 2));
   const pitch = layout.rowHeight + layout.rowGap;
-  // The wheel's centre: the middle of the room, but never more than `visibleRows` rows below the bar.
-  const centre = () => Math.min(floatingRoom() / 2, layout.visibleRows * pitch + layout.rowHeight / 2);
+  const chromeHeight = layout.inset * 2 + layout.searchHeight + layout.gap * 2 + floatingLayout.hintsHeight;
+  const wheelHeight = () => Math.min(layout.wheelHeight,
+    Math.max(0, viewportSize.value[1] - chromeHeight - layout.inset * 2));
+  const height = () => chromeHeight + wheelHeight();
+  const viewport = () => ({ left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] });
+  const card = () => ({ position: "absolute" as const, left: (viewportSize.value[0] - width()) / 2,
+    top: (viewportSize.value[1] - height()) / 2, width: width(), height: height() });
   const pick = (row = rows()[position()]) => {
     if (!row) return;
     closePalette();
@@ -479,9 +483,15 @@ function WorkspaceSwitcherBody(): Element {
     if (paletteKeyHandler === handleKey) paletteKeyHandler = undefined;
   });
   return (
-    <PaletteBackdrop>
-      <Column style={() => ({ width: width(), gap: floatingLayout.gap })}>
-        <LauncherSearchBar>
+    <Box style={() => ({ position: "fixed", ...viewport(), layer: launcherLayout.layer })}>
+      <Box style={() => ({ position: "absolute", ...viewport() })} onPress={closePalette}
+        paint={canvasFirstScrimPaint} />
+      <Column style={() => ({ ...card(), gap: layout.gap, padding: layout.inset })}
+        onPress={() => {}} paint={canvasFirstCardPaint}>
+        <Row style={{ height: layout.searchHeight, padding: [0, layout.gap, 0, layout.gap],
+          align: "center", gap: layout.gap, shrink: 0 }}
+          paint={() => ({ background: palette().appBg, edge: palette().border,
+            edgeWidth: spacing.hairline, radius: radii.md })}>
           <Glyph name="search" size={floatingLayout.icon} color={() => palette().textMuted} />
           <TextInput autoFocus retainOnSubmit value=""
             style={{ grow: 1, minWidth: 0, height: spacing.controlLg }}
@@ -491,23 +501,23 @@ function WorkspaceSwitcherBody(): Element {
             onSubmit={() => pick()}
             paint={() => ({ color: palette().textPrimary })}
           />
-        </LauncherSearchBar>
+        </Row>
 
         {/* Rows are placed from the wheel's centre, so a move only changes their `y` (one spring). */}
-        <Box style={() => ({ width: width(), height: floatingRoom(), shrink: 0 })}>
+        <Box style={() => ({ height: wheelHeight(), shrink: 0, clip: true })}>
           <For each={rows} key={(row) => row.index} style={{ position: "absolute", left: 0, top: 0 }}>
             {(row) => {
               const at = () => rows().findIndex((entry) => entry.index === row().index);
               const distance = () => Math.abs(at() - position());
               return (
                 <Row
-                  style={() => ({ position: "absolute", left: 0, top: 0, width: width(), height: layout.rowHeight,
-                    padding: [0, launcherLayout.gutter, 0, launcherLayout.gutter], align: "center",
-                    gap: launcherLayout.rowInset * 2 })}
+                  style={() => ({ position: "absolute", left: 0, top: 0,
+                    width: Math.max(0, width() - layout.inset * 2), height: layout.rowHeight,
+                    padding: [0, layout.gap, 0, layout.gap], align: "center", gap: layout.inset })}
                   onPress={() => pick(row())}
                   paint={() => ({
                     ...selectableRowPaint(distance() === 0),
-                    y: centre() - layout.rowHeight / 2 + (at() - position()) * pitch,
+                    y: (wheelHeight() - layout.rowHeight) / 2 + (at() - position()) * pitch,
                     opacity: distance() > layout.visibleRows ? 0 : Math.max(0, 1 - distance() * layout.opacityStep),
                     scale: Math.max(layout.minScale, 1 - distance() * layout.scaleStep),
                     transitions: [springTransition("y"), springTransition("scale"),
@@ -528,14 +538,14 @@ function WorkspaceSwitcherBody(): Element {
             {() => <EmptyState compact centered title="No matching workspaces" />}
           </Show>
         </Box>
+        <Row style={{ height: floatingLayout.hintsHeight, align: "center", justify: "center",
+          gap: layout.inset, shrink: 0 }}>
+          <PaletteHint keys={["↑", "↓"]} label="Navigate" />
+          <PaletteHint keys={["↵"]} label="Open" />
+          <PaletteHint keys={["Esc"]} label="Close" onPress={closePalette} />
+        </Row>
       </Column>
-
-      <PaletteHints>
-        <PaletteHint keys={["↑", "↓"]} label="Navigate" />
-        <PaletteHint keys={["↵"]} label="Open" />
-        <PaletteHint keys={["Esc"]} label="Close" onPress={closePalette} />
-      </PaletteHints>
-    </PaletteBackdrop>
+    </Box>
   );
 }
 

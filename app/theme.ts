@@ -801,7 +801,7 @@ const launcherLayout = {
   layer: 2200,
 };
 
-// Floating chrome: every modal and the overview float the same separate pieces over the workspace
+// Floating chrome: legacy palette modes and the overview float separate pieces over the workspace
 // (a search bar at a fixed height, a results panel sized to its content, hints at the bottom of the
 // window) instead of one large fixed card. Selection and hover are drawn with line borders.
 const floatingLayout = {
@@ -829,6 +829,11 @@ const floatingLayout = {
 // slides under it; rows dim and shrink with their distance from the centre.
 const workspaceSwitcherLayout = {
   width: 520,
+  inset: spacing.unit * 4,
+  gap: spacing.unit * 2,
+  // Overflow beyond this wheel viewport is clipped, not allowed to overlap the field or hints.
+  wheelHeight: spacing.toolbar * 5,
+  searchHeight: spacing.controlLg,
   rowHeight: spacing.controlLg + spacing.unit * 2,
   rowGap: spacing.unit,
   // Rows beyond this distance from the centre are not drawn.
@@ -1121,6 +1126,30 @@ function smoothTransition(property: Property, duration = motion.base): Transitio
     duration,
     easing: "bezier",
     bezier: motion.easeSmooth,
+  };
+}
+
+// Canvas First: the scrim fades independently; the card expands away from its centre on dismissal.
+const canvasFirstOverlay = {
+  enterScale: 1.22,
+  exitScale: 1.15,
+};
+
+function canvasFirstCardPaint(): Paint {
+  return {
+    ...floatingSurface(true), opacity: 1, scale: 1,
+    starting: { opacity: 0, scale: canvasFirstOverlay.enterScale },
+    exiting: { opacity: 0, scale: canvasFirstOverlay.exitScale },
+    transitions: [smoothTransition("opacity", motion.base), smoothTransition("scale", motion.enter)],
+  };
+}
+
+function canvasFirstScrimPaint(): Paint {
+  return {
+    background: withAlpha(palette().backdrop, windowTransparency() > 0 ? glassChrome.scrimAlpha : 1),
+    backdropBlur: floatingLayout.backdropBlur, opacity: 1,
+    starting: { opacity: 0, backdropBlur: 0 }, exiting: { opacity: 0, backdropBlur: 0 },
+    transitions: [smoothTransition("opacity", motion.base), smoothTransition("backdropBlur", motion.base)],
   };
 }
 

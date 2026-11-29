@@ -180,7 +180,9 @@ pub fn load_board(root: &Path, workspace_key: &str) -> io::Result<CanvasBoard> {
 
 /// Atomically saves a board below `root/canvas`. The caller supplies the same
 /// workspace path string on each access, without filesystem normalization here.
+/// An unreadable or invalid existing board is never intentionally replaced.
 pub fn save_board(root: &Path, workspace_key: &str, board: &CanvasBoard) -> io::Result<()> {
+    load_board(root, workspace_key)?;
     let path = canvas_board_path(root, workspace_key);
     let dir = path.parent().expect("canvas file has a parent directory");
     fs::create_dir_all(dir)?;
@@ -335,6 +337,10 @@ mod tests {
             fs::write(&files[0], corrupt).unwrap();
             assert_eq!(
                 load_board(root, a).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                save_board(root, a, &first).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
             assert_eq!(fs::read(&files[0]).unwrap(), corrupt);

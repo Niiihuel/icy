@@ -1,3 +1,58 @@
+type CanvasNote = { id: number; x: number; y: number; text: string };
+type CanvasLink = { from: number; to: number };
+type CanvasBoard = { notes: CanvasNote[]; links: CanvasLink[]; next_id: number };
+type CanvasBoardActions = {
+  addNote: (x: number, y: number, text: string) => number;
+  moveNote: (id: number, x: number, y: number) => void;
+  linkNotes: (from: number, to: number) => void;
+  removeNote: (id: number) => void;
+};
+
+function canvasBoardActions(workspace: string): CanvasBoardActions {
+  const board = signal<CanvasBoard | undefined>(undefined);
+  let loadError: unknown;
+  try {
+    board.value = JSON.parse(jsnirRequest(JSON.stringify({ type: "canvasLoad", workspace })));
+  } catch (error) {
+    loadError = error;
+  }
+  const current = (): CanvasBoard => {
+    if (!board.value) throw loadError ?? new Error("Canvas board is unavailable");
+    return board.value;
+  };
+  const save = (next: CanvasBoard) => {
+    jsnirRequest(JSON.stringify({ type: "canvasSave", workspace, board: next }));
+    board.value = next;
+  };
+  const requireNote = (state: CanvasBoard, id: number) => {
+    if (!state.notes.some((note) => note.id === id)) throw new Error(`Unknown canvas note ${id}`);
+  };
+  return {
+    addNote(x, y, text) {
+      const state = current();
+      const id = state.next_id;
+      if (!Number.isSafeInteger(id + 1)) throw new Error("Canvas note IDs are exhausted");
+      save({ ...state, notes: [...state.notes, { id, x, y, text }], next_id: id + 1 });
+      return id;
+    },
+    moveNote(id, x, y) {
+      const state = current();
+      requireNote(state, id);
+      save({ ...state, notes: state.notes.map((note) => note.id === id ? { ...note, x, y } : note) });
+    },
+    linkNotes(from, to) {
+      const state = current();
+      save({ ...state, links: [...state.links, { from, to }] });
+    },
+    removeNote(id) {
+      const state = current();
+      requireNote(state, id);
+      save({ ...state, notes: state.notes.filter((note) => note.id !== id),
+        links: state.links.filter((link) => link.from !== id && link.to !== id) });
+    },
+  };
+}
+
 // Canvas cameras are retained by directory for this app session only.
 type CanvasCamera = { panX: number; panY: number; zoom: number };
 const initialCanvasCamera: CanvasCamera = { panX: 0, panY: 0, zoom: 1 };
@@ -67,7 +122,9 @@ function CanvasCameraButton(props: { label: string; hint: string; onPress: () =>
   );
 }
 
-function CanvasView(props: { cwd: string }): Element {
+function CanvasView(props: { cwd: string; onBoard?: (actions: CanvasBoardActions) => void }): Element {
+  const actions = canvasBoardActions(props.cwd);
+  props.onBoard?.(actions);
   const layout = canvasLayout;
   const camera = canvasCamera(props.cwd);
   const origin = (): [number, number] => {

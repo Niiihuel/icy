@@ -2590,6 +2590,198 @@ fn directory_loader_lists_all_entries_and_keeps_missing_folders_empty() {
     let _ = std::fs::remove_dir_all(cwd);
 }
 
+fn canvas_test_manager(root: &Path) -> Arc<Mutex<SessionManager>> {
+    Arc::new(Mutex::new(SessionManager::new_with_config_root(
+        root.into(),
+        Arc::new(|| {}),
+        root.into(),
+    )))
+}
+
+fn canvas_host_replies(root: &Path, requests: &[Value]) -> Vec<Value> {
+    let manager = canvas_test_manager(root);
+    let (events, _event_rx) = mpsc::channel();
+    let (replies, reply_rx) = mpsc::channel();
+    let requests = serde_json::to_string(requests).unwrap();
+    let script = format!(
+        r#"{APP}
+        const replies = {requests}.map(request => {{
+            try {{ return {{ok: jsnirRequest(JSON.stringify(request))}}; }}
+            catch (error) {{ return {{error: error.message}}; }}
+        }});
+        jsnirRequest(JSON.stringify({{type: 'testCanvasReplies', replies}}));
+        "#
+    );
+    let mut host =
+        Host::with_request_handler(script, "{}".into(), TextEngine::default(), move |raw| {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            if request["type"] == "testCanvasReplies" {
+                replies.send(request["replies"].clone()).unwrap();
+                Ok("ok".into())
+            } else {
+                handle_request(&raw, &manager, &events)
+            }
+        })
+        .unwrap();
+    frame(&mut host);
+    reply_rx.try_recv().unwrap().as_array().unwrap().clone()
+}
+
+fn canvas_test_board() -> Value {
+    json!({"notes": [
+        {"id": 0, "x": 1.25, "y": -2.5, "text": "first"},
+        {"id": 1, "x": -3.5, "y": 4.25, "text": "second"}
+    ], "links": [{"from": 0, "to": 1}], "next_id": 2})
+}
+
+fn canvas_assert_loaded(reply: &Value, board: Value) {
+    let raw = reply["ok"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), board);
+}
+
+#[test]
+fn canvas_host_load_replies_synchronously_with_empty_board() {
+    let root = tempfile::tempdir().unwrap();
+    let replies = canvas_host_replies(
+        root.path(),
+        &[json!({"type": "canvasLoad", "workspace": "project"})],
+    );
+    canvas_assert_loaded(
+        &replies[0],
+        json!({"notes": [], "links": [], "next_id": 0}),
+    );
+}
+
+#[test]
+fn canvas_host_save_reports_corruption_and_preserves_original_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let save = json!({"type": "canvasSave", "workspace": "project", "board": canvas_test_board()});
+    assert_eq!(
+        canvas_host_replies(root.path(), std::slice::from_ref(&save)),
+        [json!({"ok": "ok"})]
+    );
+    let file = std::fs::read_dir(root.path().join("canvas"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let corrupt = b"{bad json";
+    std::fs::write(&file, corrupt).unwrap();
+    let replies = canvas_host_replies(
+        root.path(),
+        &[save, json!({"type": "canvasLoad", "workspace": "project"})],
+    );
+    assert_eq!(
+        replies,
+        [
+            json!({"error": "Could not save canvas board: key must be a string at line 1 column 2"}),
+            json!({"error": "Could not load canvas board: key must be a string at line 1 column 2"}),
+        ]
+    );
+    assert_eq!(std::fs::read(file).unwrap(), corrupt);
+}
+
+#[test]
+fn canvas_host_isolates_workspaces() {
+    let root = tempfile::tempdir().unwrap();
+    let a = canvas_test_board();
+    let b = json!({"notes": [{"id": 0, "x": 5.5, "y": 6.5, "text": "B"}], "links": [], "next_id": 1});
+    let replies = canvas_host_replies(
+        root.path(),
+        &[
+            json!({"type": "canvasSave", "workspace": "work/project", "board": b}),
+            json!({"type": "canvasSave", "workspace": "work/Project", "board": a}),
+            json!({"type": "canvasLoad", "workspace": "work/project"}),
+            json!({"type": "canvasLoad", "workspace": "work/Project"}),
+        ],
+    );
+    assert_eq!(replies[..2], [json!({"ok": "ok"}), json!({"ok": "ok"})]);
+    canvas_assert_loaded(&replies[2], b);
+    canvas_assert_loaded(&replies[3], a);
+}
+
+#[test]
+fn canvas_host_round_trips_notes_and_link_in_a_fresh_host() {
+    let root = tempfile::tempdir().unwrap();
+    let board = canvas_test_board();
+    let saved = canvas_host_replies(
+        root.path(),
+        &[json!({"type": "canvasSave", "workspace": "project", "board": board})],
+    );
+    assert_eq!(saved, [json!({"ok": "ok"})]);
+    let reopened = canvas_host_replies(
+        root.path(),
+        &[json!({"type": "canvasLoad", "workspace": "project"})],
+    );
+    canvas_assert_loaded(&reopened[0], board);
+}
+
+#[test]
+fn canvas_view_loads_on_mount_and_saves_each_mutation() {
+    let (tx, rx) = mpsc::channel();
+    let load = json!({"type": "canvasLoad", "workspace": "/project/with spaces"});
+    let mut board = canvas_test_board();
+    let loaded = board.to_string();
+    let mut host = Host::with_request_handler(
+        format!(
+            r#"{APP}
+            mount(() => {{
+                let api;
+                const view = CanvasView({{cwd: '/project/with spaces', onBoard: value => api = value}});
+                if (api) {{
+                    const id = api.addNote(5.5, -6.25, 'new');
+                    api.moveNote(id, -7.5, 8.25);
+                    api.linkNotes(0, id);
+                    api.removeNote(0);
+                }}
+                return view;
+            }});
+            "#
+        ),
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            match request["type"].as_str() {
+                Some("canvasLoad") => {
+                    tx.send(request).unwrap();
+                    return Ok(loaded.clone());
+                }
+                Some("canvasSave") => tx.send(request).unwrap(),
+                _ => {}
+            }
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    frame(&mut host);
+
+    let mut expected = vec![load];
+    let save = |board: &Value| {
+        json!({"type": "canvasSave", "workspace": "/project/with spaces", "board": board})
+    };
+    board["notes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 2, "x": 5.5, "y": -6.25, "text": "new"}));
+    board["next_id"] = json!(3);
+    expected.push(save(&board));
+    board["notes"][2]["x"] = json!(-7.5);
+    board["notes"][2]["y"] = json!(8.25);
+    expected.push(save(&board));
+    board["links"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from": 0, "to": 2}));
+    expected.push(save(&board));
+    board["notes"].as_array_mut().unwrap().remove(0);
+    board["links"] = json!([]);
+    expected.push(save(&board));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), expected);
+}
+
 fn canvas_pane_label(frame: &Frame, label: &str) -> [f32; 4] {
     frame
         .items

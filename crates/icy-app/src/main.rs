@@ -699,6 +699,7 @@ struct SessionManager {
     /// Non-terminal tiles placed in the tiling (ids share the session counter).
     tiles: BTreeMap<u64, PathBuf>,
     terminal_sizes: BTreeMap<u64, (u16, u16)>,
+    config_root: PathBuf,
     cwd: PathBuf,
     on_pty_update: Arc<dyn Fn() + Send + Sync>,
     restarting_for_update: bool,
@@ -707,9 +708,17 @@ struct SessionManager {
 
 impl SessionManager {
     fn new(cwd: PathBuf, on_pty_update: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let cfg = config::load_config();
+        Self::new_with_config_root(cwd, on_pty_update, platform::config_dir())
+    }
+
+    fn new_with_config_root(
+        cwd: PathBuf,
+        on_pty_update: Arc<dyn Fn() + Send + Sync>,
+        config_root: PathBuf,
+    ) -> Self {
+        let cfg = config::load_config_from(&config_root.join("config.json"));
         *window::KEYMAP.write().unwrap() = keybinds::Keymap::new(&cfg.keybinds);
-        let themes = config::load_themes();
+        let themes = config::load_themes_from(&config_root.join("themes"));
         Self {
             sessions: Vec::new(),
             session_client: None,
@@ -734,6 +743,7 @@ impl SessionManager {
             overview: false,
             tiles: BTreeMap::new(),
             terminal_sizes: BTreeMap::new(),
+            config_root,
             cwd,
             on_pty_update,
             restarting_for_update: false,
@@ -3494,6 +3504,25 @@ fn handle_request(
             let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
             window::HORIZONTAL_SCROLL_CAPTURE.store(on, std::sync::atomic::Ordering::Relaxed);
             Ok("ok".into())
+        }
+        "canvasLoad" | "canvasSave" => {
+            use icy_core::canvas::{CanvasBoard, load_board, save_board};
+
+            let workspace = payload["workspace"]
+                .as_str()
+                .ok_or("Missing canvas workspace")?;
+            let root = manager.lock().unwrap().config_root.clone();
+            if kind == "canvasLoad" {
+                let board = load_board(&root, workspace)
+                    .map_err(|error| format!("Could not load canvas board: {error}"))?;
+                serde_json::to_string(&board).map_err(|error| error.to_string())
+            } else {
+                let board: CanvasBoard = serde_json::from_value(payload["board"].clone())
+                    .map_err(|error| format!("Invalid canvas board: {error}"))?;
+                save_board(&root, workspace, &board)
+                    .map_err(|error| format!("Could not save canvas board: {error}"))?;
+                Ok("ok".into())
+            }
         }
         "canvasHover" => {
             let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);

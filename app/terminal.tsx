@@ -872,7 +872,7 @@ function CodePreviewCard(props: {
       onPress={props.onOpen}
       paint={() => ({
         radius: radii.lg,
-        background: palette().appBg,
+        ...popupMaterial(palette().appBg),
         edge: palette().border,
         edgeWidth: spacing.hairline,
         shadows: [shadows.menu, shadows.menuTight],
@@ -883,7 +883,7 @@ function CodePreviewCard(props: {
         style={{ clip: true, padding: layout.codePadding }}
         paint={() => ({
           radius: radii.md,
-          background: palette().panelBg,
+          background: withAlpha(palette().panelBg, floatingLayout.surfaceAlpha),
           edge: palette().border,
           edgeWidth: spacing.hairline,
         })}

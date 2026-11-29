@@ -459,10 +459,13 @@ function chromeHighlight(selected = false, solid = palette().sidebarActive): num
     : solid;
 }
 
+// Popovers and hover previews are glass like every floating surface: translucent over a blur of what they cover.
 function popupMaterial(color: number): Paint {
   return windowTransparency() > 0
-    ? { background: chromeTint(color, glassChrome.surfaceAlpha), backdropBlur: floatingLayout.surfaceBlur }
-    : { background: color };
+    ? { background: chromeTint(color, glassChrome.surfaceAlpha), backdropBlur: floatingLayout.surfaceBlur,
+      backdropSaturation: floatingLayout.saturation }
+    : { background: withAlpha(color, floatingLayout.surfaceAlpha), backdropBlur: floatingLayout.surfaceBlur,
+      backdropSaturation: floatingLayout.saturation };
 }
 
 function modalScrim(): Paint {

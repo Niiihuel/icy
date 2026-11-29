@@ -204,7 +204,7 @@ function ReleaseNotesCover(props: {
                     width: props.width(), height: props.height() }}>
                     {() => <Box style={{ grow: 1 }} paint={() => ({
                       // Dots clip to this radius, not the dialog's, so match its top corners.
-                      radius: [radii.xxl, radii.xxl, 0, 0],
+                      radius: [radii.lg, radii.lg, 0, 0],
                       mask: workspacePixelBlast.releaseMask,
                       gradient: [
                         withAlpha(palette().textMuted, workspacePixelBlast.baseOpacity),
@@ -435,14 +435,9 @@ function ReleaseNotesModal(): Element {
             position: "fixed", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1],
             layer: layout.layer, align: "center", justify: "center", padding: layout.viewportInset,
           })}
-          onPress={close}
           onDismiss={close}
-          paint={() => ({
-            ...modalScrim(),
-            starting: { opacity: 0 },
-            transitions: [smoothTransition("opacity", motion.base)],
-          })}
         >
+          <UpdaterScrim onPress={close} />
           <Column
             style={() => ({
               width: width(), clip: true,
@@ -450,10 +445,8 @@ function ReleaseNotesModal(): Element {
             })}
             onPress={() => {}}
             paint={() => ({
-              radius: radii.xxl, background: chromeTint(palette().cardBg, glassChrome.surfaceAlpha), edge: palette().border,
-              edgeWidth: spacing.hairline, shadows: [shadows.modal],
+              ...canvasFirstCardPaint(),
               a11y: { role: "dialog", label: "Release notes", modal: true },
-              ...dialogMotion(),
             })}
           >
             <Column style={{ grow: 1, minHeight: 0, scroll: true }}>
@@ -591,7 +584,17 @@ function ReleaseNotesModal(): Element {
   );
 }
 
+// Keep the scrim a sibling so its fade and blur do not also affect the card.
+function UpdaterScrim(props: { onPress: () => void }): Element {
+  return <Box style={() => ({
+    position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1],
+  })} onPress={props.onPress} paint={canvasFirstScrimPaint} />;
+}
+
 function RestartConfirmModal(): Element {
+  const layout = restartConfirmLayout;
+  const width = () => Math.min(layout.width, Math.max(1, viewportSize.value[0] - 2 * layout.viewportInset));
+  const close = () => { restartConfirmOpen.value = false; };
   return (
     <Show when={restartConfirmOpen}>
       {() => (
@@ -603,43 +606,37 @@ function RestartConfirmModal(): Element {
             top: 0,
             width: viewportSize.value[0],
             height: viewportSize.value[1],
-            layer: 2100,
+            layer: layout.layer,
             align: "center",
             justify: "center",
-            padding: [24, 24, 24, 24],
-          })}
-          onPress={() => {
-            restartConfirmOpen.value = false;
-          }}
-          paint={() => ({
-            ...modalScrim(),
-            starting: { opacity: 0 },
-            transitions: [smoothTransition("opacity", motion.base)],
+            padding: layout.viewportInset,
           })}
         >
+          <UpdaterScrim onPress={close} />
           <Column
-            style={{ width: 420, padding: [18, 20, 18, 20], gap: 14 }}
+            style={() => ({
+              width: width(), clip: true,
+              maxHeight: Math.max(1, viewportSize.value[1] - 2 * layout.viewportInset),
+            })}
             onPress={() => {}}
             paint={() => ({
-              radius: radii.xxl,
-              background: chromeTint(palette().cardBg, glassChrome.surfaceAlpha),
-              edge: palette().border,
-              edgeWidth: spacing.hairline,
-              shadows: [shadows.modal],
-              ...dialogMotion(),
+              ...canvasFirstCardPaint(),
+              a11y: { role: "dialog", label: "Restart icy to install update?", modal: true },
             })}
           >
-            <Row style={{ align: "center", gap: 10 }}>
+            <Column style={{ grow: 1, minHeight: 0, scroll: true }}>
+              <Column style={{ padding: layout.padding, gap: layout.gap, shrink: 0 }}>
+                <Row style={{ align: "center", gap: spacing.unit * 2 }}>
               <Box
-                style={{ width: 34, height: 34, align: "center", justify: "center", shrink: 0 }}
+                style={{ width: layout.iconTile, height: layout.iconTile, align: "center", justify: "center", shrink: 0 }}
                 paint={() => ({
                   radius: radii.lg,
                   background: palette().warningBg,
                 })}
               >
-                <Glyph name="alert" size={18} color={() => palette().warningText} />
+                <Glyph name="alert" size={layout.icon} color={() => palette().warningText} />
               </Box>
-              <Column style={{ gap: 2 }}>
+              <Column style={{ gap: spacing.unit, grow: 1, minWidth: 0 }}>
                 <Text
                   font={{
                     family: fontFamilies.sans,
@@ -668,23 +665,23 @@ function RestartConfirmModal(): Element {
               icy will close this window, replace its executable, and reopen automatically.
             </Text>
 
-            <Row style={{ justify: "end", gap: 8 }}>
-              <SecondaryButton
-                label="Later"
-                height={30}
-                onPress={() => {
-                  restartConfirmOpen.value = false;
-                }}
-              />
+            <Box style={() => ({
+              direction: width() < layout.compactAt ? "column" : "row",
+              align: width() < layout.compactAt ? "end" : "center",
+              justify: "end", gap: spacing.unit * 2,
+            })}>
+              <SecondaryButton label="Later" height={spacing.button} onPress={close} />
               <PrimaryButton
                 label="Restart & Install Now"
-                height={30}
+                height={spacing.button}
                 onPress={() => {
-                  restartConfirmOpen.value = false;
+                  close();
                   confirmRestartUpdate();
                 }}
               />
-            </Row>
+            </Box>
+              </Column>
+            </Column>
           </Column>
         </Box>
       )}

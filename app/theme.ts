@@ -1078,6 +1078,17 @@ const releaseNotesLayout = {
   glowCharWidth: 7.2,
 };
 
+const restartConfirmLayout = {
+  width: 420,
+  viewportInset: spacing.unit * 4,
+  padding: spacing.unit * 4,
+  gap: spacing.unit * 3,
+  iconTile: spacing.railButton,
+  icon: 18,
+  compactAt: 340,
+  layer: 2100,
+};
+
 // niri window-open (150 ms ease-out-expo, scale 0.5 → 1) and window-close (scale 1 → 0.8);
 // easeSmooth is the ease-out-expo curve. Workspaces stack with a gap of 10% of their height
 // (niri monitor.rs `workspace_gap`) and the overview zooms the stack to niri's default 0.5.

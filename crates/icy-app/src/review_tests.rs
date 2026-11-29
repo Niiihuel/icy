@@ -528,6 +528,166 @@ fn release_notes_glow_follows_hover_and_recolors_when_the_theme_changes() {
     );
 }
 
+fn updater_modal_host(name: &str, viewport: [u32; 2]) -> (Host, mpsc::Receiver<Value>) {
+    let (tx, rx) = mpsc::channel();
+    let mut host = Host::with_request_handler(
+        format!(
+            r#"{APP}
+            viewportSize.value = {viewport:?};
+            const appHandler = hostHandler;
+            onHost(message => {{
+                if (message.view === "testOpenUpdater") {name}.value = true;
+                else appHandler?.(message);
+            }});
+            mount(() => Box({{ children: [ReleaseNotesModal(), RestartConfirmModal()] }}));
+            "#
+        ),
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            tx.send(serde_json::from_str(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    (host, rx)
+}
+
+fn open_updater_modal(host: &mut Host) {
+    host.push(json!({"view": "testOpenUpdater"}).to_string());
+}
+
+fn updater_modal_click(host: &mut Host, point: [f32; 2]) {
+    host.pointer_move(Some(point));
+    host.pointer_down(jsnir::editor::PointSelection::Place);
+    host.pointer_up();
+}
+
+fn updater_modal_label(frame: &Frame, label: &str) -> [f32; 2] {
+    frame.items.iter().find_map(|item| match item {
+        Item::Text { text, rect, .. } if text == label => Some([rect[0] + 4., rect[1] + rect[3] / 2.]),
+        _ => None,
+    }).unwrap_or_else(|| panic!("missing {label}"))
+}
+
+fn updater_modal_overscales(host: &mut Host, label: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        host.poll();
+        let rendered = host.frame(640., 800., 1., 4096);
+        assert!(host.dev_error().is_none(), "{:?}", host.dev_error());
+        let mut layers = Vec::new();
+        for item in &rendered.items {
+            match item {
+                Item::PushLayer { opacity, .. } => layers.push(*opacity),
+                Item::PopLayer => { layers.pop(); }
+                Item::Text { text, zoom, .. } if text == label && *zoom > 1.01
+                    && layers.iter().any(|opacity| *opacity > 0. && *opacity < 1.) => return true,
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn updater_modal_release_notes_uses_canvas_first_motion() {
+    updater_modal_canvas_first("releaseNotesOpen", "Release notes", 520.);
+}
+
+#[test]
+fn updater_modal_restart_uses_canvas_first_motion() {
+    updater_modal_canvas_first("restartConfirmOpen", "Restart icy to install update?", 420.);
+}
+
+fn updater_modal_canvas_first(open: &str, label: &str, expected_width: f32) {
+    let (mut host, _rx) = updater_modal_host(open, [640, 800]);
+    frame(&mut host);
+    open_updater_modal(&mut host);
+    assert!(updater_modal_overscales(&mut host, label), "{label} must enter with fade and overscale");
+    let settled = frame(&mut host);
+    let backdrops: Vec<_> = settled.items.iter().filter_map(|item| match item {
+        Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
+        _ => None,
+    }).collect();
+    assert_eq!(backdrops.len(), 2, "{backdrops:?}");
+    assert_eq!(backdrops[0], ([0., 0., 640., 800.], 24.));
+    let ([left, top, width, height], blur) = backdrops[1];
+    assert!((width - expected_width).abs() < 1. && (blur - 16.).abs() < 0.1);
+    assert!((left + width / 2. - 320.).abs() < 1. && (top + height / 2. - 400.).abs() < 1.);
+    assert!(!host.focused());
+    updater_modal_click(&mut host, [left + width / 2., top + 4.]);
+    assert!(text_top(&frame(&mut host), label).is_some(), "card clicks do not dismiss");
+    // Release notes listens to Escape; restart deliberately retains its pointer-only dismissal.
+    host.escape();
+    if open == "restartConfirmOpen" {
+        assert!(text_top(&frame(&mut host), label).is_some());
+        updater_modal_click(&mut host, [5., 5.]);
+    }
+    assert!(updater_modal_overscales(&mut host, label), "{label} must exit with fade and overscale");
+    assert!(text_top(&frame(&mut host), label).is_none());
+    assert!(!host.focused());
+}
+
+#[test]
+fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
+    let (mut host, rx) = updater_modal_host("releaseNotesOpen", [360, 360]);
+    host.set_reduced_motion(true);
+    let mut cfg = config::IcyConfig::default();
+    cfg.auto_restart_update = false;
+    host.push(json!({"view": "config", "data": &cfg}).to_string());
+    let mut state = updater::UpdateState::initial();
+    state.current_version = "1.0.0".into();
+    state.available_version = "2.0.0".into();
+    state.stage = "downloading".into();
+    state.progress = 42;
+    state.asset = Some(updater::ReleaseAsset { url: "https://example.com/update".into(), size: 1, sha256: String::new() });
+    state.notes.highlights = (0..30).map(|i| format!("Release highlight {i}")).collect();
+    host.push(json!({"view": "update", "data": &state}).to_string());
+    open_updater_modal(&mut host);
+    let notes = frame(&mut host);
+    let requests = || rx.try_iter().filter(|r| matches!(r["type"].as_str(), Some("openExternal" | "downloadUpdate" | "confirmRestartUpdate"))).collect::<Vec<_>>();
+    let github = updater_modal_label(&notes, "View on GitHub");
+    updater_modal_click(&mut host, github);
+    frame(&mut host);
+    assert_eq!(requests(), [json!({"type": "openExternal", "url": state.notes.release_url})]);
+    updater_modal_click(&mut host, updater_modal_label(&notes, "Downloading 42%"));
+    assert_eq!(updater_modal_label(&frame(&mut host), "View on GitHub"), github);
+    assert!(requests().is_empty());
+    host.pointer_move(Some([100., 150.]));
+    assert!(host.wheel(10_000.));
+    let scrolled = frame(&mut host);
+    assert!(updater_modal_label(&scrolled, "Release highlight 29")[1] < github[1]);
+    assert_eq!(updater_modal_label(&scrolled, "View on GitHub"), github);
+
+    state.stage = "ready".into();
+    host.push(json!({"view": "update", "data": &state}).to_string());
+    let ready = frame(&mut host);
+    updater_modal_click(&mut host, updater_modal_label(&ready, "Install & Restart"));
+    let confirm = frame(&mut host);
+    assert!(text_top(&confirm, "Release notes").is_none());
+    assert!(requests().is_empty());
+    assert!(confirm.items.iter().any(|item| matches!(item,
+        Item::Backdrop { rect: [left, top, width, height], blur, .. }
+            if *left >= 16. && *top >= 16. && left + width <= 344. && top + height <= 344.
+                && (*blur - 16.).abs() < 0.1
+    )), "restart card must fit the narrow viewport");
+    updater_modal_click(&mut host, updater_modal_label(&confirm, "Later"));
+    assert!(text_top(&frame(&mut host), "Restart & Install Now").is_none());
+    assert!(requests().is_empty());
+
+    open_updater_modal(&mut host);
+    let ready = frame(&mut host);
+    updater_modal_click(&mut host, updater_modal_label(&ready, "Install & Restart"));
+    let confirm = frame(&mut host);
+    assert!(requests().is_empty());
+    updater_modal_click(&mut host, updater_modal_label(&confirm, "Restart & Install Now"));
+    assert!(text_top(&frame(&mut host), "Restart & Install Now").is_none());
+    assert_eq!(requests(), [json!({"type": "confirmRestartUpdate"})]);
+}
+
 #[test]
 fn release_notes_cover_switches_between_art_image_and_inline_video() {
     use jsnir::editor::PointSelection;

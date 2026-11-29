@@ -21,7 +21,7 @@ use crate::graphics::{ImageData, VisibleImage};
 use crate::platform;
 use crate::session::{Session, SessionInfo};
 use crate::tiling::Workspaces;
-use crate::vt::{CellPoint, CursorPos, Screen, SelectKind};
+use crate::vt::{CellPoint, CursorPos, MouseReport, Screen, SelectKind};
 
 const PROTOCOL: &[u8; 8] = b"ICYPTY01";
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -128,6 +128,9 @@ enum TerminalRequest {
     /// Return a full frame only when the session's visual revision differs.
     /// Appended at the end to preserve existing bincode variant discriminants.
     FrameSince(Option<u64>),
+    Mouse(MouseReport),
+    ScrollSelection(i32),
+    TakeClipboard,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -641,6 +644,34 @@ impl Terminal {
         )
     }
 
+    pub fn scroll_selection(&self, lines: i32) {
+        let _ = terminal_call!(
+            self,
+            TerminalRequest::ScrollSelection(lines),
+            |session: &Session| {
+                session.scroll_selection(lines);
+                Ok(())
+            }
+        );
+    }
+
+    /// A mouse event for the program; `true` when the program took it as a mouse report.
+    pub fn mouse_report(&self, report: MouseReport) -> io::Result<bool> {
+        terminal_call!(self, TerminalRequest::Mouse(report), |session: &Session| {
+            session.mouse_report(report)
+        })
+    }
+
+    /// Text the program copied with OSC 52 since the last call.
+    pub fn take_clipboard(&self) -> Vec<String> {
+        terminal_call!(
+            self,
+            TerminalRequest::TakeClipboard,
+            |session: &Session| Ok(session.take_clipboard())
+        )
+        .unwrap_or_default()
+    }
+
     pub fn scroll_to_bottom(&self) -> bool {
         terminal_call!(
             self,
@@ -761,6 +792,12 @@ fn serve_terminal(
         }
         TerminalRequest::SelectionText => reply(stream, Ok(session.selection_text())),
         TerminalRequest::Wheel(lines, col, row) => reply(stream, session.wheel(lines, col, row)),
+        TerminalRequest::Mouse(report) => reply(stream, session.mouse_report(report)),
+        TerminalRequest::ScrollSelection(lines) => {
+            session.scroll_selection(lines);
+            reply(stream, Ok(()))
+        }
+        TerminalRequest::TakeClipboard => reply(stream, Ok(session.take_clipboard())),
         TerminalRequest::ScrollToBottom => reply(stream, Ok(session.scroll_to_bottom())),
         TerminalRequest::Resize(cols, rows) => reply(stream, session.resize(cols, rows)),
         TerminalRequest::Close => unreachable!(),

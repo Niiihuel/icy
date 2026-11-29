@@ -109,11 +109,15 @@ pub struct Screen {
     pub display_offset: u32,
 }
 
-/// Terminal modes that decide where a mouse wheel over the terminal goes.
+/// Terminal modes that decide where the mouse goes: to the program as reports, or to icy's history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WheelModes {
+pub struct MouseModes {
     /// The program asked for mouse reports (DECSET 1000 / 1002 / 1003).
     pub mouse_report: bool,
+    /// Button-motion reports too (DECSET 1002).
+    pub mouse_drag: bool,
+    /// Motion reports without a button too (DECSET 1003).
+    pub mouse_motion: bool,
     /// Reports use the SGR encoding (DECSET 1006).
     pub sgr: bool,
     /// Full-screen program on the alternate screen (DECSET 1049).
@@ -126,7 +130,7 @@ pub struct WheelModes {
 
 /// Bytes a wheel of `lines` (> 0 up, < 0 down) over cell `col`, `row` (0-based) sends to the
 /// program, as xterm does. `None`: the program takes no wheel, so the view scrolls the history.
-pub fn wheel_input(modes: WheelModes, lines: i32, col: u16, row: u16) -> Option<Vec<u8>> {
+pub fn wheel_input(modes: MouseModes, lines: i32, col: u16, row: u16) -> Option<Vec<u8>> {
     if lines == 0 {
         return None;
     }
@@ -155,12 +159,99 @@ pub fn wheel_input(modes: WheelModes, lines: i32, col: u16, row: u16) -> Option<
     None
 }
 
-/// How a mouse selection grows: by cell (drag), by word (double click) or by line (triple click).
+/// The mouse event kinds a program can receive (`mouse_input`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportAction {
+    Press,
+    Release,
+    Motion,
+}
+
+/// The button of a mouse report; `None` is a motion without a button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportButton {
+    Left,
+    Middle,
+    Right,
+    None,
+}
+
+/// A mouse event over the terminal grid, in 0-based cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MouseReport {
+    pub action: ReportAction,
+    pub button: ReportButton,
+    pub col: u16,
+    pub row: u16,
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+}
+
+/// Bytes for a mouse event as xterm reports it to a program that asked for mouse tracking, or
+/// `None` when the program did not ask for this kind of event.
+pub fn mouse_input(modes: MouseModes, report: MouseReport) -> Option<Vec<u8>> {
+    let MouseReport {
+        action,
+        button,
+        col,
+        row,
+        shift,
+        alt,
+        ctrl,
+    } = report;
+    if !modes.mouse_report {
+        return None;
+    }
+    let moving = action == ReportAction::Motion;
+    // 1002 reports motion only while a button is held; 1003 reports all of it.
+    if moving && !(modes.mouse_motion || (modes.mouse_drag && button != ReportButton::None)) {
+        return None;
+    }
+    let base: u16 = match button {
+        ReportButton::Left => 0,
+        ReportButton::Middle => 1,
+        ReportButton::Right => 2,
+        ReportButton::None => 3,
+    };
+    // X10 has no button on release: code 3 means "released".
+    let mut code = if action == ReportAction::Release && !modes.sgr {
+        3
+    } else {
+        base
+    };
+    if moving {
+        code += 32;
+    }
+    code += 4 * u16::from(shift) + 8 * u16::from(alt) + 16 * u16::from(ctrl);
+    if modes.sgr {
+        let end = if action == ReportAction::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return Some(format!("\x1b[<{code};{};{}{end}", col + 1, row + 1).into_bytes());
+    }
+    // X10: every value is offset by 32 and must fit in a byte, so coordinates stop at 223.
+    let byte = |value: u16| (value + 32).min(255) as u8;
+    Some(vec![
+        0x1b,
+        b'[',
+        b'M',
+        byte(code),
+        byte((col + 1).min(223)),
+        byte((row + 1).min(223)),
+    ])
+}
+
+/// How a mouse selection grows: by cell (drag), by word (double click), by line (triple click)
+/// or as a rectangle (Alt+drag).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SelectKind {
     Cell,
     Word,
     Line,
+    Block,
 }
 
 /// A point of the visible screen for a selection: `right` when the pointer is on the right half
@@ -205,7 +296,7 @@ pub trait VtEngine: Send {
     fn scroll_display(&mut self, lines: i32) -> bool;
     /// Returns the view to the live output. Returns whether it moved.
     fn scroll_to_bottom(&mut self) -> bool;
-    fn wheel_modes(&self) -> WheelModes;
+    fn mouse_modes(&self) -> MouseModes;
     /// The program turned on the kitty keyboard protocol (disambiguated escape codes).
     fn kitty_keys(&self) -> bool;
     fn bracketed_paste(&self) -> bool;
@@ -237,11 +328,14 @@ impl Dimensions for GridSize {
 
 pub type PtyWriteCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
 pub type TitleCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
+/// Text a program copied with OSC 52.
+pub type ClipboardCallback = Arc<dyn Fn(String) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct VtCallbacks {
     pub on_pty_write: Option<PtyWriteCallback>,
     pub on_title: Option<TitleCallback>,
+    pub on_clipboard: Option<ClipboardCallback>,
 }
 
 struct TermListener {
@@ -283,6 +377,12 @@ impl EventListener for TermListener {
                     cb(None);
                 }
             }
+            Event::ClipboardStore(_, text) => {
+                if let Some(cb) = &self.callbacks.on_clipboard {
+                    cb(text);
+                }
+            }
+            // OSC 52 reads (`ClipboardLoad`) are ignored: a program must not read the clipboard.
             _ => {}
         }
     }
@@ -460,10 +560,12 @@ impl VtEngine for AlacrittyVt {
         before != 0
     }
 
-    fn wheel_modes(&self) -> WheelModes {
+    fn mouse_modes(&self) -> MouseModes {
         let mode = *self.term.mode();
-        WheelModes {
+        MouseModes {
             mouse_report: mode.intersects(TermMode::MOUSE_MODE),
+            mouse_drag: mode.contains(TermMode::MOUSE_DRAG),
+            mouse_motion: mode.contains(TermMode::MOUSE_MOTION),
             sgr: mode.contains(TermMode::SGR_MOUSE),
             alt_screen: mode.contains(TermMode::ALT_SCREEN),
             alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
@@ -484,6 +586,7 @@ impl VtEngine for AlacrittyVt {
             SelectKind::Cell => SelectionType::Simple,
             SelectKind::Word => SelectionType::Semantic,
             SelectKind::Line => SelectionType::Lines,
+            SelectKind::Block => SelectionType::Block,
         };
         let (point, side) = self.grid_point(at);
         self.term.selection = Some(Selection::new(ty, point, side));
@@ -961,10 +1064,10 @@ mod tests {
 
     #[test]
     fn wheel_goes_to_mouse_reports_then_arrows_then_history() {
-        let sgr = WheelModes {
+        let sgr = MouseModes {
             mouse_report: true,
             sgr: true,
-            ..WheelModes::default()
+            ..MouseModes::default()
         };
         assert_eq!(
             wheel_input(sgr, 2, 4, 9).unwrap(),
@@ -974,33 +1077,33 @@ mod tests {
             wheel_input(sgr, -1, 0, 0).unwrap(),
             b"\x1b[<65;1;1M".to_vec()
         );
-        let x10 = WheelModes {
+        let x10 = MouseModes {
             mouse_report: true,
-            ..WheelModes::default()
+            ..MouseModes::default()
         };
         assert_eq!(
             wheel_input(x10, 1, 0, 0).unwrap(),
             vec![0x1b, b'[', b'M', 96, 33, 33]
         );
-        let alt = WheelModes {
+        let alt = MouseModes {
             alt_screen: true,
             alternate_scroll: true,
-            ..WheelModes::default()
+            ..MouseModes::default()
         };
         assert_eq!(
             wheel_input(alt, -2, 0, 0).unwrap(),
             b"\x1b[B\x1b[B".to_vec()
         );
-        let app = WheelModes {
+        let app = MouseModes {
             app_cursor: true,
             ..alt
         };
         assert_eq!(wheel_input(app, 1, 0, 0).unwrap(), b"\x1bOA".to_vec());
         assert_eq!(
             wheel_input(
-                WheelModes {
+                MouseModes {
                     alternate_scroll: true,
-                    ..WheelModes::default()
+                    ..MouseModes::default()
                 },
                 3,
                 0,
@@ -1011,12 +1114,185 @@ mod tests {
     }
 
     #[test]
+    fn mouse_reports_follow_the_modes_the_program_asked_for() {
+        let at = |action, button, col, row| MouseReport {
+            action,
+            button,
+            col,
+            row,
+            shift: false,
+            alt: false,
+            ctrl: false,
+        };
+        let sgr = MouseModes {
+            mouse_report: true,
+            sgr: true,
+            ..MouseModes::default()
+        };
+        let press = at(ReportAction::Press, ReportButton::Left, 4, 9);
+        assert_eq!(mouse_input(sgr, press).unwrap(), b"\x1b[<0;5;10M".to_vec());
+        assert_eq!(
+            mouse_input(sgr, at(ReportAction::Press, ReportButton::Right, 0, 0)).unwrap(),
+            b"\x1b[<2;1;1M".to_vec()
+        );
+        // SGR keeps the real button on release, marked with `m`.
+        let release = at(ReportAction::Release, ReportButton::Left, 4, 9);
+        assert_eq!(
+            mouse_input(sgr, release).unwrap(),
+            b"\x1b[<0;5;10m".to_vec()
+        );
+
+        // 1002 reports motion only with a button held; 1003 also reports plain motion.
+        let drag = at(ReportAction::Motion, ReportButton::Left, 5, 9);
+        let hover = at(ReportAction::Motion, ReportButton::None, 5, 9);
+        assert_eq!(mouse_input(sgr, drag), None);
+        let button_motion = MouseModes {
+            mouse_drag: true,
+            ..sgr
+        };
+        assert_eq!(
+            mouse_input(button_motion, drag).unwrap(),
+            b"\x1b[<32;6;10M".to_vec()
+        );
+        assert_eq!(mouse_input(button_motion, hover), None);
+        let any_motion = MouseModes {
+            mouse_motion: true,
+            ..sgr
+        };
+        assert_eq!(
+            mouse_input(any_motion, hover).unwrap(),
+            b"\x1b[<35;6;10M".to_vec()
+        );
+
+        // Modifiers add shift 4, alt 8 and ctrl 16 to the button code.
+        let ctrl_shift = MouseReport {
+            shift: true,
+            ctrl: true,
+            ..at(ReportAction::Press, ReportButton::Left, 0, 0)
+        };
+        assert_eq!(
+            mouse_input(sgr, ctrl_shift).unwrap(),
+            b"\x1b[<20;1;1M".to_vec()
+        );
+        let alt = MouseReport {
+            alt: true,
+            ..at(ReportAction::Press, ReportButton::Middle, 0, 0)
+        };
+        assert_eq!(mouse_input(sgr, alt).unwrap(), b"\x1b[<9;1;1M".to_vec());
+
+        // Nothing goes to a program that did not ask for mouse reports.
+        assert_eq!(mouse_input(MouseModes::default(), press), None);
+        let drag_only = MouseModes {
+            sgr: true,
+            mouse_drag: true,
+            ..MouseModes::default()
+        };
+        assert_eq!(mouse_input(drag_only, drag), None);
+    }
+
+    #[test]
+    fn x10_mouse_reports_release_as_button_three_and_clamp_coordinates() {
+        let x10 = MouseModes {
+            mouse_report: true,
+            ..MouseModes::default()
+        };
+        let at = |action, button, col, row| MouseReport {
+            action,
+            button,
+            col,
+            row,
+            shift: false,
+            alt: false,
+            ctrl: false,
+        };
+        assert_eq!(
+            mouse_input(x10, at(ReportAction::Press, ReportButton::Right, 0, 0)).unwrap(),
+            vec![0x1b, b'[', b'M', 34, 33, 33]
+        );
+        // X10 has no button on release: code 3, plus 32.
+        assert_eq!(
+            mouse_input(x10, at(ReportAction::Release, ReportButton::Left, 1, 2)).unwrap(),
+            vec![0x1b, b'[', b'M', 35, 34, 35]
+        );
+        // Coordinates stop at 223 so every byte fits.
+        assert_eq!(
+            mouse_input(x10, at(ReportAction::Press, ReportButton::Left, 900, 900)).unwrap(),
+            vec![0x1b, b'[', b'M', 32, 255, 255]
+        );
+    }
+
+    #[test]
+    fn block_selection_takes_the_same_columns_on_every_row() {
+        let mut vt = AlacrittyVt::new(10, 3);
+        vt.feed(b"abcdef\r\nghijkl\r\nmnopqr");
+        vt.start_selection(
+            SelectKind::Block,
+            CellPoint {
+                col: 1,
+                row: 0,
+                right: false,
+            },
+        );
+        vt.extend_selection(CellPoint {
+            col: 2,
+            row: 2,
+            right: true,
+        });
+        assert_eq!(vt.selection_text().as_deref(), Some("bc\nhi\nno"));
+    }
+
+    #[test]
+    fn scrolling_history_keeps_a_native_selection_on_its_text() {
+        let mut vt = AlacrittyVt::new(20, 3);
+        for line in 0..10 {
+            vt.feed(format!("line {line}\r\n").as_bytes());
+        }
+        let at = |col, row| CellPoint {
+            col,
+            row,
+            right: true,
+        };
+        vt.start_selection(SelectKind::Cell, at(0, 0));
+        vt.extend_selection(at(3, 1));
+        let before = vt.selection_text();
+        assert!(before.is_some());
+        assert!(vt.scroll_display(2));
+        assert_eq!(vt.selection_text(), before);
+    }
+
+    #[test]
+    fn osc52_copies_to_the_clipboard_and_never_answers_a_read() {
+        let stored = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&stored);
+        let replies = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let reply_sink = Arc::clone(&replies);
+        let mut vt = AlacrittyVt::with_callbacks(
+            20,
+            3,
+            VtCallbacks {
+                on_pty_write: Some(Arc::new(move |bytes| {
+                    reply_sink.lock().unwrap().extend_from_slice(bytes);
+                })),
+                on_clipboard: Some(Arc::new(move |text| sink.lock().unwrap().push(text))),
+                ..Default::default()
+            },
+        );
+        // "hello" in base64.
+        vt.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(*stored.lock().unwrap(), vec!["hello".to_string()]);
+        // A read request (`?`) is never answered with the clipboard.
+        vt.feed(b"\x1b]52;c;?\x07");
+        assert!(replies.lock().unwrap().is_empty());
+        assert_eq!(stored.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn scrolling_back_shows_history_and_follows_new_output_from_the_same_place() {
         let mut vt = AlacrittyVt::new(20, 3);
         for line in 0..10 {
             vt.feed(format!("line {line}\r\n").as_bytes());
         }
-        assert!(vt.wheel_modes().alternate_scroll);
+        assert!(vt.mouse_modes().alternate_scroll);
         assert!(vt.scroll_display(2));
         let screen = vt.snapshot();
         assert_eq!(screen.display_offset, 2);

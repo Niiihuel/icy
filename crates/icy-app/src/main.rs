@@ -3733,6 +3733,7 @@ fn run_bridge(
     let mut workspace = None;
     let mut previous_sessions = None;
     let mut next_status_refresh = Instant::now();
+    let mut next_clipboard_drain = Instant::now();
     let mut status_dirty = false;
     let mut agent_notifications = AgentNotifications::default();
     let mut desktop_notifications = desktop_notifications::Delivery::default();
@@ -3907,7 +3908,18 @@ fn run_bridge(
         let now = Instant::now();
         if need_screen || sync_deadline.is_some_and(|deadline| now >= deadline) {
             sync_deadline = None;
+            // OSC 52 copies from terminal programs: each drain is one session-server request per
+            // session, so poll at the status cadence instead of on every screen push.
+            let drain_clipboard = now >= next_clipboard_drain;
+            if drain_clipboard {
+                next_clipboard_drain = now + SESSION_STATUS_INTERVAL;
+            }
             for session in &manager.lock().unwrap().sessions {
+                if drain_clipboard {
+                    for text in session.take_clipboard() {
+                        copy_to_clipboard(&text);
+                    }
+                }
                 let (changed, deadline) = session.update_sync_timeout(now);
                 if changed {
                     need_screen = true;
@@ -4514,6 +4526,8 @@ fn main() -> ExitCode {
     let wheel_tx = tx.clone();
     let select_manager = Arc::clone(&manager);
     let select_tx = tx.clone();
+    let mouse_manager = Arc::clone(&manager);
+    let mouse_tx = tx.clone();
     let kitty_manager = Arc::clone(&manager);
     let input_tx = tx.clone();
 
@@ -4629,10 +4643,20 @@ fn main() -> ExitCode {
                 TerminalSelect::Start(kind, at) => session.start_selection(kind, at),
                 TerminalSelect::Extend(to) => session.extend_selection(to),
                 TerminalSelect::Clear => session.clear_selection(),
+                TerminalSelect::Scroll(lines) => session.scroll_selection(lines),
                 TerminalSelect::Copy => return session.selection_text(),
             }
             let _ = select_tx.send(BridgeEvent::PtyDirty);
             None
+        }),
+        on_terminal_mouse: Box::new(move |id, report| {
+            let session = mouse_manager.lock().unwrap().terminal_handle(id);
+            let Some(session) = session else {
+                return false;
+            };
+            let taken = session.mouse_report(report).unwrap_or(false);
+            let _ = mouse_tx.send(BridgeEvent::PtyDirty);
+            taken
         }),
         kitty_keys: Box::new(move || {
             let session = kitty_manager.lock().unwrap().focused_terminal_handle();
@@ -5417,17 +5441,23 @@ mod tests {
             })
         }
 
+        // The trailing workspace's add card: a "+" glyph right of the sidebar and below the header.
         fn add_label(frame: &Frame) -> ([f32; 4], [u8; 4]) {
             frame
                 .items
                 .iter()
                 .find_map(|item| match item {
-                    Item::Text {
-                        text, rect, style, ..
-                    } if text == "Add workspace" => Some((*rect, style.color)),
+                    Item::Image {
+                        image, rect, tint, ..
+                    } if image.rgba.as_ref() == LAUNCHER_ICON
+                        && rect[0] >= 224.
+                        && rect[1] >= 52. =>
+                    {
+                        Some((*rect, *tint))
+                    }
                     _ => None,
                 })
-                .expect("visible add workspace action")
+                .expect("visible add workspace card")
         }
 
         fn press(host: &mut Host) {
@@ -5469,11 +5499,12 @@ mod tests {
         assert!(!has_content_frame(&overview));
         assert!(!has_header_frame(&overview));
         assert!(!overview.items.iter().any(|item| matches!(item,
-            Item::Image { image, rect, .. } if image.rgba.as_ref() == LAUNCHER_ICON && rect[0] >= 224.
+            Item::Image { image, rect, .. }
+                if image.rgba.as_ref() == LAUNCHER_ICON && rect[0] >= 224. && rect[1] < 52.
         )));
         // The trailing workspace peeks in below the active one; a click anywhere on it opens it.
         let (label, muted) = add_label(&overview);
-        host.pointer_move(Some([label[0] - 80., label[1] + label[3] / 2.]));
+        host.pointer_move(Some([label[0] + label[2] / 2., label[1] + label[3] / 2.]));
         press(&mut host);
         let restored = frame(&mut host);
         assert!(header_icon(&restored, LAUNCHER_ICON).is_some());

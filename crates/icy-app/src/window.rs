@@ -6,7 +6,9 @@ use crate::window_surface::Surface;
 use icy_core::config::IcyConfig;
 use icy_core::keybinds::{Chord, Keymap, canonical_key};
 use icy_core::platform::{desktop_window_attributes, editor_command_modifier};
-use icy_core::vt::{CellPoint, SelectKind, modified_enter};
+use icy_core::vt::{
+    CellPoint, MouseReport, ReportAction, ReportButton, SelectKind, modified_enter,
+};
 use jsnir::{
     GridCell, PixelFormat,
     editor::{EditorEvent, PointSelection},
@@ -157,6 +159,8 @@ pub struct TerminalWheelTarget {
 pub enum TerminalSelect {
     Start(SelectKind, CellPoint),
     Extend(CellPoint),
+    /// Moves the history by lines (> 0 up) while a selection drag is held above or below the grid.
+    Scroll(i32),
     /// Returns the selected text, if any.
     Copy,
     Clear,
@@ -169,6 +173,15 @@ struct TermSelection {
     held: bool,
     last: CellPoint,
     dragged: bool,
+}
+
+/// A button press the terminal program took as mouse reports; its release and drags go to the
+/// same session even when the pointer leaves the grid.
+#[derive(Clone, Copy)]
+struct TermCapture {
+    target: TerminalWheelTarget,
+    button: ReportButton,
+    last: CellPoint,
 }
 
 pub static TERMINAL_WHEEL: std::sync::Mutex<Option<TerminalWheelTarget>> =
@@ -251,6 +264,8 @@ pub type ViewportCallback = Box<dyn Fn(f32, f32) + Send>;
 pub type TerminalWheelCallback = Box<dyn Fn(u64, i32, u16, u16) + Send>;
 /// Selection in a terminal session; `Copy` answers with the selected text.
 pub type TerminalSelectCallback = Box<dyn Fn(u64, TerminalSelect) -> Option<String> + Send>;
+/// Mouse event over a terminal session; `true` when the program took it as a mouse report.
+pub type TerminalMouseCallback = Box<dyn Fn(u64, MouseReport) -> bool + Send>;
 
 pub struct WindowHooks {
     pub on_pty_input: PtyInputCallback,
@@ -259,6 +274,7 @@ pub struct WindowHooks {
     pub on_viewport: ViewportCallback,
     pub on_terminal_wheel: TerminalWheelCallback,
     pub on_terminal_select: TerminalSelectCallback,
+    pub on_terminal_mouse: TerminalMouseCallback,
     /// Whether the focused terminal's program turned on the kitty keyboard protocol.
     pub kitty_keys: Box<dyn Fn() -> bool + Send>,
 }
@@ -495,6 +511,9 @@ struct AppWindow {
     stats: Option<FrameStats>,
     inbox: Receiver<Message>,
     term_selection: Option<TermSelection>,
+    term_capture: Option<TermCapture>,
+    /// The terminal cell last reported as a motion without a button (1003).
+    term_hover: Option<(u64, CellPoint)>,
     shared: Arc<Shared>,
     hooks: WindowHooks,
     error: Option<Box<dyn std::error::Error>>,
@@ -543,6 +562,8 @@ impl AppWindow {
             stats: std::env::var_os("ICY_FRAME_STATS").map(|_| FrameStats::new()),
             inbox,
             term_selection: None,
+            term_capture: None,
+            term_hover: None,
             shared,
             hooks,
             error: None,
@@ -689,6 +710,9 @@ impl AppWindow {
         let started = Instant::now();
         self.wake = None;
         self.host.poll();
+        if self.autoscroll_selection() {
+            self.wake = Some(Instant::now() + Duration::from_millis(16));
+        }
         let Some(surface) = &mut self.surface else {
             return;
         };
@@ -881,6 +905,7 @@ impl AppWindow {
             None => icon,
         };
         surface.window.set_cursor(icon);
+        self.track_terminal_mouse(point);
         self.request_redraw();
     }
 
@@ -1055,6 +1080,7 @@ impl AppWindow {
             PointSelection::Extend if same => TerminalSelect::Extend(cell),
             PointSelection::Word => TerminalSelect::Start(SelectKind::Word, cell),
             PointSelection::All => TerminalSelect::Start(SelectKind::Line, cell),
+            _ if self.modifiers.alt_key() => TerminalSelect::Start(SelectKind::Block, cell),
             _ => TerminalSelect::Start(SelectKind::Cell, cell),
         };
         (self.hooks.on_terminal_select)(target.session, action);
@@ -1064,6 +1090,155 @@ impl AppWindow {
             last: cell,
             dragged: false,
         });
+    }
+
+    /// A press, drag or release of `button` over a terminal grid that the program takes as mouse
+    /// reports (see `mouse_input`). Shift keeps icy's own selection. Returns whether the program
+    /// took the event, so no selection or context menu starts from it.
+    fn terminal_button(&mut self, button: ReportButton, pressed: bool) -> bool {
+        let point = self.host.pointer();
+        if !pressed {
+            // The release always reaches the session that got the press, even outside the grid.
+            let Some(capture) = self.term_capture.filter(|c| c.button == button) else {
+                return false;
+            };
+            self.term_capture = None;
+            let cell = point.map_or(capture.last, |p| self.term_cell(&capture.target, p));
+            self.send_mouse(capture.target.session, ReportAction::Release, button, cell);
+            return true;
+        }
+        // A press while a capture lingers means its release was lost (e.g. a focus change).
+        self.end_terminal_capture();
+        let overlay = PALETTE_CAPTURE.load(Ordering::Relaxed)
+            || OVERVIEW_CAPTURE.load(Ordering::Relaxed)
+            || modal_capture();
+        let Some(point) = point.filter(|_| !overlay && !self.modifiers.shift_key()) else {
+            return false;
+        };
+        let Some(target) = self.terminal_hit(point) else {
+            return false;
+        };
+        let cell = self.term_cell(&target, point);
+        if !self.send_mouse(target.session, ReportAction::Press, button, cell) {
+            return false;
+        }
+        // The program owns this press: icy's own selection in that session makes way for it.
+        if let Some(old) = self.term_selection.take() {
+            (self.hooks.on_terminal_select)(old.target.session, TerminalSelect::Clear);
+        }
+        self.term_capture = Some(TermCapture {
+            target,
+            button,
+            last: cell,
+        });
+        true
+    }
+
+    /// Ends a press the program took, reporting its release at the last cell.
+    fn end_terminal_capture(&mut self) {
+        if let Some(capture) = self.term_capture.take() {
+            self.send_mouse(
+                capture.target.session,
+                ReportAction::Release,
+                capture.button,
+                capture.last,
+            );
+        }
+    }
+
+    fn send_mouse(
+        &self,
+        session: u64,
+        action: ReportAction,
+        button: ReportButton,
+        cell: CellPoint,
+    ) -> bool {
+        (self.hooks.on_terminal_mouse)(
+            session,
+            MouseReport {
+                action,
+                button,
+                col: cell.col,
+                row: cell.row,
+                shift: self.modifiers.shift_key(),
+                alt: self.modifiers.alt_key(),
+                ctrl: self.modifiers.control_key(),
+            },
+        )
+    }
+
+    /// Motion reports for a captured press (one per changed cell; outside the grid the edge cell),
+    /// and for hovering when the program asked for all motion (1003).
+    fn track_terminal_mouse(&mut self, point: Option<[f32; 2]>) {
+        if let Some(capture) = self.term_capture {
+            if let Some(point) = point {
+                let cell = self.term_cell(&capture.target, point);
+                if cell != capture.last {
+                    self.send_mouse(
+                        capture.target.session,
+                        ReportAction::Motion,
+                        capture.button,
+                        cell,
+                    );
+                    self.term_capture = Some(TermCapture {
+                        last: cell,
+                        ..capture
+                    });
+                }
+            }
+            return;
+        }
+        let selecting = self.term_selection.is_some_and(|s| s.held);
+        let hover = point
+            .filter(|_| !selecting && !self.modifiers.shift_key())
+            .and_then(|p| self.terminal_hit(p).map(|t| (t, self.term_cell(&t, p))));
+        match hover {
+            Some((target, cell)) if self.term_hover != Some((target.session, cell)) => {
+                self.term_hover = Some((target.session, cell));
+                self.send_mouse(
+                    target.session,
+                    ReportAction::Motion,
+                    ReportButton::None,
+                    cell,
+                );
+            }
+            Some(_) => {}
+            None => self.term_hover = None,
+        }
+    }
+
+    /// A native selection held above or below its grid scrolls the history one line per frame,
+    /// and the selection follows the edge row. Returns whether it is still running.
+    fn autoscroll_selection(&mut self) -> bool {
+        let Some(selection) = self.term_selection.filter(|s| s.held) else {
+            return false;
+        };
+        let Some([_, y]) = self.pointer else {
+            return false;
+        };
+        let Some([_, top, _, height]) = self.host.screen_rect(selection.target.grid) else {
+            return false;
+        };
+        let lines = if y < top + selection.target.pad[1] {
+            1
+        } else if y > top + height {
+            -1
+        } else {
+            return false;
+        };
+        // Past the grid's edge: the session clamps the row to the first or last visible row.
+        let edge = CellPoint {
+            row: if lines > 0 { 0 } else { u16::MAX },
+            ..selection.last
+        };
+        let session = selection.target.session;
+        (self.hooks.on_terminal_select)(session, TerminalSelect::Scroll(lines));
+        (self.hooks.on_terminal_select)(session, TerminalSelect::Extend(edge));
+        self.term_selection = Some(TermSelection {
+            last: edge,
+            ..selection
+        });
+        true
     }
 
     fn terminal_hit(&self, [x, y]: [f32; 2]) -> Option<TerminalWheelTarget> {
@@ -1129,7 +1304,10 @@ impl AppWindow {
                     self.browsers
                         .mouse_click(pointer.id, local, mods, false, self.browser_clicks);
                 }
-                if !PALETTE_CAPTURE.load(Ordering::Relaxed)
+                let reported =
+                    browser_press.is_none() && self.terminal_button(ReportButton::Left, true);
+                if !reported
+                    && !PALETTE_CAPTURE.load(Ordering::Relaxed)
                     && !OVERVIEW_CAPTURE.load(Ordering::Relaxed)
                     && !modal_capture()
                     && browser_press.is_none()
@@ -1148,12 +1326,14 @@ impl AppWindow {
                     self.browsers
                         .mouse_click(held.id, local, mods, true, self.browser_clicks);
                 }
+                let reported = self.terminal_button(ReportButton::Left, false);
                 let dragged = self.term_selection.is_some_and(|s| s.held && s.dragged);
                 if let Some(selection) = &mut self.term_selection {
                     selection.held = false;
                 }
-                // A selection drag is not a click on the row it ends on (that opens its link).
-                if dragged {
+                // A selection drag is not a click on the row it ends on (that opens its link), and
+                // a press the program took is not a click on icy's side either.
+                if dragged || reported {
                     self.host.pointer_cancel();
                 } else {
                     self.host.pointer_up();
@@ -1559,6 +1739,7 @@ impl ApplicationHandler for AppWindow {
                 self.window_focused = focused;
                 self.shared.focused.store(focused, Ordering::Relaxed);
                 if !focused {
+                    self.end_terminal_capture();
                     self.pixel_blast.pause();
                     self.release_blast.pause();
                     self.edit(&[EditorEvent::Preedit {
@@ -1578,11 +1759,23 @@ impl ApplicationHandler for AppWindow {
                 self.mouse(state, point);
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Right,
                 ..
             } => {
-                self.host.context_press();
+                let pressed = state == ElementState::Pressed;
+                // The context menu opens unless the terminal program takes the mouse.
+                if !self.terminal_button(ReportButton::Right, pressed) && pressed {
+                    self.host.context_press();
+                }
+                self.request_redraw();
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Middle,
+                ..
+            } => {
+                self.terminal_button(ReportButton::Middle, state == ElementState::Pressed);
                 self.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => {

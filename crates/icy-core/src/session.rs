@@ -13,7 +13,10 @@ use crate::graphics::{
 };
 use crate::platform;
 use crate::pty::{PtyHandle, PtyWriterSlot};
-use crate::vt::{AlacrittyVt, CellPoint, Screen, SelectKind, VtCallbacks, VtEngine, wheel_input};
+use crate::vt::{
+    AlacrittyVt, CellPoint, MouseReport, Screen, SelectKind, VtCallbacks, VtEngine, mouse_input,
+    wheel_input,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
@@ -30,6 +33,8 @@ pub struct Session {
     default_title: String,
     cli_hint: Option<String>,
     dynamic_title: Arc<Mutex<Option<String>>>,
+    /// Text copied by the program with OSC 52, waiting for the app to put it on the clipboard.
+    clipboard: Arc<Mutex<Vec<String>>>,
     pub cwd: PathBuf,
     vt: Arc<Mutex<Box<dyn VtEngine>>>,
     graphics: Arc<Mutex<GraphicsState>>,
@@ -84,8 +89,17 @@ impl Session {
         let graphics_reply_slot = Arc::clone(&writer_slot);
         let title_slot = Arc::clone(&dynamic_title);
         let title_notify = Arc::clone(&on_update);
+        let clipboard: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let clipboard_slot = Arc::clone(&clipboard);
+        let clipboard_notify = Arc::clone(&on_update);
 
         let callbacks = VtCallbacks {
+            on_clipboard: Some(Arc::new(move |text: String| {
+                if let Ok(mut queue) = clipboard_slot.lock() {
+                    queue.push(text);
+                    clipboard_notify();
+                }
+            })),
             on_pty_write: Some(Arc::new(move |bytes: &[u8]| {
                 if let Ok(mut guard) = reply_slot.lock()
                     && let Some(writer) = guard.as_mut()
@@ -152,6 +166,7 @@ impl Session {
             default_title: title.into(),
             cli_hint: None,
             dynamic_title,
+            clipboard,
             cwd,
             vt,
             graphics,
@@ -239,13 +254,50 @@ impl Session {
         self.vt.lock().unwrap().selection_text()
     }
 
+    /// Moves the history under a native selection drag held above or below the grid. The normal
+    /// screen only: a full-screen program owns its own screen.
+    pub fn scroll_selection(&self, lines: i32) {
+        let mut vt = self.vt.lock().unwrap();
+        if vt.mouse_modes().alt_screen {
+            return;
+        }
+        let moved = vt.scroll_display(lines);
+        drop(vt);
+        if moved {
+            self.mark_changed();
+        }
+    }
+
+    /// A mouse event for the program (xterm reports). Returns whether the program takes it; the
+    /// cell is clamped to the grid, so a drag that left it reports the edge cell.
+    pub fn mouse_report(&self, mut report: MouseReport) -> io::Result<bool> {
+        let vt = self.vt.lock().unwrap();
+        let (cols, rows) = vt.size();
+        report.col = report.col.min(cols.saturating_sub(1));
+        report.row = report.row.min(rows.saturating_sub(1));
+        let Some(input) = mouse_input(vt.mouse_modes(), report) else {
+            return Ok(false);
+        };
+        drop(vt);
+        self.pty.write(&input)?;
+        Ok(true)
+    }
+
+    /// Text the program copied with OSC 52 since the last call.
+    pub fn take_clipboard(&self) -> Vec<String> {
+        self.clipboard
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+
     /// Mouse wheel over this terminal (`lines` > 0 up) at cell `col`, `row`: to the program when it
     /// takes the wheel (mouse reports, or arrows on the alternate screen), otherwise through the
     /// history. Returns whether the view moved.
     pub fn wheel(&self, lines: i32, col: u16, row: u16) -> io::Result<bool> {
         let input = {
             let mut vt = self.vt.lock().unwrap();
-            match wheel_input(vt.wheel_modes(), lines, col, row) {
+            match wheel_input(vt.mouse_modes(), lines, col, row) {
                 Some(bytes) => bytes,
                 None => {
                     let moved = vt.scroll_display(lines);
@@ -672,7 +724,7 @@ mod tests {
                 on_pty_write: Some(Arc::new(move |bytes| {
                     sink.lock().unwrap().extend_from_slice(bytes);
                 })),
-                on_title: None,
+                ..Default::default()
             },
         );
         // Primary Device Attributes (DA1) query sent by fish and other shells at startup.

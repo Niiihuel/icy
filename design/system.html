@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sistema visual de icy</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --appBg: #0a0a0aff;
+    --panelBg: #171717ff;
+    --cardBg: #171717ff;
+    --kbdBg: #262626ff;
+    --textPrimary: #fafafaff;
+    --textSecondary: #a3a3a3ff;
+    --border: #ffffff1a;
+    --sidebarBg: #0f0f10ff;
+    --sidebarActive: #1f1f22ff;
+    --highlight: #3b82f6ff;
+    --tooltipBg: #fafafaff;
+    --tooltipFg: #0a0a0aff;
+    --backdrop: #00000099;
+    --brand: #fafafaff;
+    --brandFg: #0a0a0aff;
+    --unit: 4px;
+    --line: 0.5px solid var(--border);
+    --ui: Inter, system-ui, sans-serif;
+    --mono: "Geist Mono", monospace;
+    --shadow-card: 0 2px 6px -2px #00000014;
+    --shadow-menu: 0 20px 25px -5px #00000033, 0 8px 10px -6px #0000001a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--appBg); color: var(--textPrimary); font: 400 14px var(--ui); }
+  main { max-width: 1440px; margin-inline: auto; padding: calc(var(--unit) * 4); }
+  header, section { margin-block-end: calc(var(--unit) * 6); }
+  h1, h2, h3, h4, th, strong { font-weight: 500; }
+  h1 { font-size: 30px; }
+  h2 { font-size: 20px; }
+  h3 { font-size: 16px; }
+  h4 { font-size: 13px; }
+  h1, h2, h3, h4, p { margin: 0 0 calc(var(--unit) * 2); }
+  p, footer { color: var(--textSecondary); }
+  a { color: var(--textPrimary); }
+  :focus-visible { outline: 2px solid var(--highlight); outline-offset: 2px; }
+  code, kbd, .mono { font-family: var(--mono); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: calc(var(--unit) * 2); }
+  .specimens { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: calc(var(--unit) * 2); }
+  .sheet, .specimens > li { background: var(--cardBg); border: var(--line); border-radius: 8px; padding: calc(var(--unit) * 3); min-width: 0; }
+  .specimens span { color: var(--textSecondary); }
+  .swatch { display: inline-block; width: 16px; height: 16px; vertical-align: middle; border-radius: 4px; border: var(--line); background: var(--sample); }
+  table { width: 100%; border-collapse: collapse; text-align: start; }
+  th, td { padding: var(--unit); border-bottom: var(--line); text-align: start; overflow-wrap: anywhere; }
+  .accent { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); gap: var(--unit); }
+  .accent + h4 { margin-block-start: calc(var(--unit) * 2); }
+  .accent span { display: block; }
+  .accent .swatch { display: inline-block; }
+  .type-sample { display: block; font-size: var(--sample); }
+  .measure { display: block; width: var(--sample); max-width: 100%; height: 4px; background: var(--highlight); margin-block-end: var(--unit); }
+  .corner, .shadow { display: block; width: 44px; height: 32px; margin-block-end: calc(var(--unit) * 2); }
+  .corner { border: var(--line); border-radius: var(--sample); background: var(--kbdBg); }
+  .shadow { box-shadow: var(--sample); background: var(--appBg); }
+  .row { display: flex; gap: calc(var(--unit) * 2); flex-wrap: wrap; align-items: center; }
+  .control, .key, .hint { display: inline-flex; align-items: center; border-radius: 6px; }
+  .control { min-height: 30px; padding: 0 12px; font-size: 13px; }
+  .primary { background: var(--brand); color: var(--brandFg); }
+  .secondary, .field, .segments { background: var(--appBg); border: var(--line); }
+  .key { min-height: 22px; background: var(--kbdBg); border-radius: 4px; padding-inline: var(--unit); font-size: 11px; }
+  .field, .menu li { display: flex; align-items: center; min-height: 32px; padding: 0 8px; border-radius: 6px; }
+  .segments { display: inline-flex; align-items: center; min-height: 28px; border-radius: 6px; padding: 2px; font-size: 12px; }
+  .segments span { padding-inline: 8px; }
+  .selected { background: var(--sidebarActive); border-radius: 4px; }
+  .menu { background: var(--appBg); border: var(--line); border-radius: 10px; padding: 6px; box-shadow: var(--shadow-menu); font-size: 13px; }
+  .menu .selected { justify-content: space-between; background: var(--panelBg); }
+  .hint { min-height: 26px; padding-inline: 8px; background: var(--tooltipBg); color: var(--tooltipFg); font-size: 12px; }
+  .pane, .floating { padding: 8px; border: var(--line); background: var(--appBg); box-shadow: var(--shadow-card); }
+  .pane { border-radius: 10px; }
+  .pane h4 { min-height: 30px; display: flex; align-items: center; }
+  .veil { display: grid; gap: 8px; padding: 8px; border-radius: 8px; background: var(--backdrop); }
+  .floating { border-radius: 8px; background: var(--cardBg); }
+  .search { display: flex; align-items: center; min-height: 44px; font-size: 16px; }
+  .result { border: 0.5px solid color-mix(in oklab, var(--brand) 50%, transparent); border-radius: 6px; padding: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Sistema visual de icy</h1>
+    <p>Tokens existentes y componentes base. Muestras estáticas en oscuro neutro, con colores de ambos modos.</p>
+    <p><a href="system.md">Referencia de tokens y reglas</a> · <a href="#componentes">Ir a componentes</a></p>
+  </header>
+
+  <section>
+    <h2>Colores de interfaz</h2>
+    <table>
+      <thead><tr><th scope="col">Token</th><th scope="col">Oscuro</th><th scope="col">Claro</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>appBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#0a0a0aff"></span> <code>#0a0a0aff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></td></tr>
+        <tr><th scope="row"><code>panelBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#171717ff"></span> <code>#171717ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#f4f4f5ff"></span> <code>#f4f4f5ff</code></td></tr>
+        <tr><th scope="row"><code>cardBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#171717ff"></span> <code>#171717ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></td></tr>
+        <tr><th scope="row"><code>kbdBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#262626ff"></span> <code>#262626ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#e5e7ebff"></span> <code>#e5e7ebff</code></td></tr>
+        <tr><th scope="row"><code>textPrimary</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#fafafaff"></span> <code>#fafafaff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#09090bff"></span> <code>#09090bff</code></td></tr>
+        <tr><th scope="row"><code>textSecondary</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#a3a3a3ff"></span> <code>#a3a3a3ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#52525bff"></span> <code>#52525bff</code></td></tr>
+        <tr><th scope="row"><code>textMuted</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#8a8a8aff"></span> <code>#8a8a8aff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#71717aff"></span> <code>#71717aff</code></td></tr>
+        <tr><th scope="row"><code>textSubtle</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#e5e5e5ff"></span> <code>#e5e5e5ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#3f3f46ff"></span> <code>#3f3f46ff</code></td></tr>
+        <tr><th scope="row"><code>border</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#ffffff1a"></span> <code>#ffffff1a</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#0000001a"></span> <code>#0000001a</code></td></tr>
+        <tr><th scope="row"><code>sidebarBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#0f0f10ff"></span> <code>#0f0f10ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#fafafaff"></span> <code>#fafafaff</code></td></tr>
+        <tr><th scope="row"><code>sidebarActive</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#1f1f22ff"></span> <code>#1f1f22ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#f0f0f1ff"></span> <code>#f0f0f1ff</code></td></tr>
+        <tr><th scope="row"><code>sendIdle</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#3f3f46ff"></span> <code>#3f3f46ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#8e8e93ff"></span> <code>#8e8e93ff</code></td></tr>
+        <tr><th scope="row"><code>highlight</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#3b82f6ff"></span> <code>#3b82f6ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#2563ebff"></span> <code>#2563ebff</code></td></tr>
+        <tr><th scope="row"><code>destructive</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#f87171ff"></span> <code>#f87171ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#ef4444ff"></span> <code>#ef4444ff</code></td></tr>
+        <tr><th scope="row"><code>ring</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#52525bff"></span> <code>#52525bff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#a1a1aaff"></span> <code>#a1a1aaff</code></td></tr>
+        <tr><th scope="row"><code>statusOnline</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#4ade80ff"></span> <code>#4ade80ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#16a34aff"></span> <code>#16a34aff</code></td></tr>
+        <tr><th scope="row"><code>statusIdle</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#71717aff"></span> <code>#71717aff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#71717aff"></span> <code>#71717aff</code></td></tr>
+        <tr><th scope="row"><code>backdrop</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#00000099"></span> <code>#00000099</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#09090b66"></span> <code>#09090b66</code></td></tr>
+        <tr><th scope="row"><code>warningBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#f59e0b1f"></span> <code>#f59e0b1f</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#f59e0b22"></span> <code>#f59e0b22</code></td></tr>
+        <tr><th scope="row"><code>warningText</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#fbbf24ff"></span> <code>#fbbf24ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#b45309ff"></span> <code>#b45309ff</code></td></tr>
+        <tr><th scope="row"><code>successBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#22c55e24"></span> <code>#22c55e24</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#16a34a1f"></span> <code>#16a34a1f</code></td></tr>
+        <tr><th scope="row"><code>successText</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#4ade80ff"></span> <code>#4ade80ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#15803dff"></span> <code>#15803dff</code></td></tr>
+        <tr><th scope="row"><code>tooltipBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#fafafaff"></span> <code>#fafafaff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#09090bff"></span> <code>#09090bff</code></td></tr>
+        <tr><th scope="row"><code>tooltipFg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#0a0a0aff"></span> <code>#0a0a0aff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#fafafaff"></span> <code>#fafafaff</code></td></tr>
+        <tr><th scope="row"><code>tooltipMuted</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#737373ff"></span> <code>#737373ff</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#a1a1aaff"></span> <code>#a1a1aaff</code></td></tr>
+        <tr><th scope="row"><code>tooltipKbdBg</code></th><td><span class="swatch" aria-hidden="true" style="--sample:#00000014"></span> <code>#00000014</code></td><td><span class="swatch" aria-hidden="true" style="--sample:#ffffff29"></span> <code>#ffffff29</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Acentos</h2>
+    <p>Las muestras con alfa se componen sobre el fondo de la lámina; las etiquetas conservan el valor original.</p>
+    <div class="grid">
+      <article class="sheet">
+        <h3>Modo oscuro</h3>
+        <h4>neutral</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#fafafaff"></span> <code>#fafafaff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#0a0a0aff"></span> <code>#0a0a0aff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#fafafaff"></span> <code>#fafafaff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#ffffff14"></span> <code>#ffffff14</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#52525bff"></span> <code>#52525bff</code></li>
+        </ul>
+        <h4>blue</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#3b82f6ff"></span> <code>#3b82f6ff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#60a5faff"></span> <code>#60a5faff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#3b82f633"></span> <code>#3b82f633</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#3b82f68c"></span> <code>#3b82f68c</code></li>
+        </ul>
+        <h4>violet</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#8b5cf6ff"></span> <code>#8b5cf6ff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#a78bfaff"></span> <code>#a78bfaff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#8b5cf633"></span> <code>#8b5cf633</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#8b5cf68c"></span> <code>#8b5cf68c</code></li>
+        </ul>
+        <h4>rose</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#f43f5eff"></span> <code>#f43f5eff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#fb7185ff"></span> <code>#fb7185ff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#f43f5e33"></span> <code>#f43f5e33</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#f43f5e8c"></span> <code>#f43f5e8c</code></li>
+        </ul>
+        <h4>orange</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#f97316ff"></span> <code>#f97316ff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#fb923cff"></span> <code>#fb923cff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#f9731633"></span> <code>#f9731633</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#f973168c"></span> <code>#f973168c</code></li>
+        </ul>
+        <h4>green</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#16a34aff"></span> <code>#16a34aff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#4ade80ff"></span> <code>#4ade80ff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#16a34a33"></span> <code>#16a34a33</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#16a34a8c"></span> <code>#16a34a8c</code></li>
+        </ul>
+        <h4>teal</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#14b8a6ff"></span> <code>#14b8a6ff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#2dd4bfff"></span> <code>#2dd4bfff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#14b8a633"></span> <code>#14b8a633</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#14b8a68c"></span> <code>#14b8a68c</code></li>
+        </ul>
+      </article>
+      <article class="sheet">
+        <h3>Modo claro</h3>
+        <h4>neutral</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#09090bff"></span> <code>#09090bff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#09090bff"></span> <code>#09090bff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#0000000f"></span> <code>#0000000f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#a1a1aaff"></span> <code>#a1a1aaff</code></li>
+        </ul>
+        <h4>blue</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#2563ebff"></span> <code>#2563ebff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#1d4ed8ff"></span> <code>#1d4ed8ff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#2563eb1f"></span> <code>#2563eb1f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#2563eb8c"></span> <code>#2563eb8c</code></li>
+        </ul>
+        <h4>violet</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#7c3aedff"></span> <code>#7c3aedff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#6d28d9ff"></span> <code>#6d28d9ff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#7c3aed1f"></span> <code>#7c3aed1f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#7c3aed8c"></span> <code>#7c3aed8c</code></li>
+        </ul>
+        <h4>rose</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#e11d48ff"></span> <code>#e11d48ff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#be123cff"></span> <code>#be123cff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#e11d481f"></span> <code>#e11d481f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#e11d488c"></span> <code>#e11d488c</code></li>
+        </ul>
+        <h4>orange</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#ea580cff"></span> <code>#ea580cff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#c2410cff"></span> <code>#c2410cff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#ea580c1f"></span> <code>#ea580c1f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#ea580c8c"></span> <code>#ea580c8c</code></li>
+        </ul>
+        <h4>green</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#16a34aff"></span> <code>#16a34aff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#15803dff"></span> <code>#15803dff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#16a34a1f"></span> <code>#16a34a1f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#16a34a8c"></span> <code>#16a34a8c</code></li>
+        </ul>
+        <h4>teal</h4>
+        <ul class="accent">
+          <li><span>brand</span><span class="swatch" aria-hidden="true" style="--sample:#0d9488ff"></span> <code>#0d9488ff</code></li>
+          <li><span>brandFg</span><span class="swatch" aria-hidden="true" style="--sample:#ffffffff"></span> <code>#ffffffff</code></li>
+          <li><span>brandText</span><span class="swatch" aria-hidden="true" style="--sample:#0f766eff"></span> <code>#0f766eff</code></li>
+          <li><span>brandSoft</span><span class="swatch" aria-hidden="true" style="--sample:#0d94881f"></span> <code>#0d94881f</code></li>
+          <li><span>ring</span><span class="swatch" aria-hidden="true" style="--sample:#0d94888c"></span> <code>#0d94888c</code></li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>Tipografía</h2>
+    <p>Inter · <span class="mono">Geist Mono</span>. Si no están instaladas, se usan fuentes del sistema.</p>
+    <ul class="specimens">
+        <li style="--sample:10px"><strong class="type-sample">Workspace</strong><code>micro</code> <span>10px</span></li>
+        <li style="--sample:11px"><strong class="type-sample">Workspace</strong><code>tiny</code> <span>11px</span></li>
+        <li style="--sample:12px"><strong class="type-sample">Workspace</strong><code>caption</code> <span>12px</span></li>
+        <li style="--sample:13px"><strong class="type-sample">Workspace</strong><code>label</code> <span>13px</span></li>
+        <li style="--sample:14px"><strong class="type-sample">Workspace</strong><code>body</code> <span>14px</span></li>
+        <li style="--sample:15px"><strong class="type-sample">Workspace</strong><code>subtitle</code> <span>15px</span></li>
+        <li style="--sample:16px"><strong class="type-sample">Workspace</strong><code>title</code> <span>16px</span></li>
+        <li style="--sample:18px"><strong class="type-sample">Workspace</strong><code>headingSm</code> <span>18px</span></li>
+        <li style="--sample:20px"><strong class="type-sample">Workspace</strong><code>heading</code> <span>20px</span></li>
+        <li style="--sample:24px"><strong class="type-sample">Workspace</strong><code>metric</code> <span>24px</span></li>
+        <li style="--sample:26px"><strong class="type-sample">Workspace</strong><code>displaySm</code> <span>26px</span></li>
+        <li style="--sample:30px"><strong class="type-sample">Workspace</strong><code>display</code> <span>30px</span></li>
+    </ul>
+    <h3>Pesos</h3>
+    <ul class="specimens">
+        <li style="font-weight:300"><code>light</code> <span>300</span></li>
+        <li style="font-weight:400"><code>normal</code> <span>400</span></li>
+        <li style="font-weight:500"><code>medium</code> <span>500</span></li>
+        <li style="font-weight:500"><code>semibold</code> <span>500</span></li>
+        <li style="font-weight:500"><code>bold</code> <span>500</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Espaciado y geometría</h2>
+    <ul class="specimens">
+        <li style="--sample:4px"><span class="measure" aria-hidden="true"></span><code>unit</code> <span>4px</span></li>
+        <li style="--sample:3.36px"><span class="measure" aria-hidden="true"></span><code>compactUnit</code> <span>3.36px</span></li>
+        <li style="--sample:0.5px"><span class="measure" aria-hidden="true"></span><code>hairline</code> <span>0.5px</span></li>
+        <li style="--sample:28px"><span class="measure" aria-hidden="true"></span><code>control</code> <span>28px</span></li>
+        <li style="--sample:30px"><span class="measure" aria-hidden="true"></span><code>button</code> <span>30px</span></li>
+        <li style="--sample:32px"><span class="measure" aria-hidden="true"></span><code>controlLg</code> <span>32px</span></li>
+        <li style="--sample:44px"><span class="measure" aria-hidden="true"></span><code>toolbar</code> <span>44px</span></li>
+        <li style="--sample:44px"><span class="measure" aria-hidden="true"></span><code>tabbar</code> <span>44px</span></li>
+        <li style="--sample:8px"><span class="measure" aria-hidden="true"></span><code>workspaceFrame</code> <span>8px</span></li>
+        <li style="--sample:180px"><span class="measure" aria-hidden="true"></span><code>sidebarMenuWidth</code> <span>180px</span></li>
+        <li style="--sample:224px"><span class="measure" aria-hidden="true"></span><code>sidebarWidth</code> <span>224px</span></li>
+        <li style="--sample:52px"><span class="measure" aria-hidden="true"></span><code>sidebarRail</code> <span>52px</span></li>
+        <li style="--sample:36px"><span class="measure" aria-hidden="true"></span><code>railButton</code> <span>36px</span></li>
+        <li style="--sample:32px"><span class="measure" aria-hidden="true"></span><code>menuItem</code> <span>32px</span></li>
+        <li style="--sample:232px"><span class="measure" aria-hidden="true"></span><code>menuWidth</code> <span>232px</span></li>
+        <li style="--sample:300px"><span class="measure" aria-hidden="true"></span><code>panelWidth</code> <span>300px</span></li>
+        <li style="--sample:520px"><span class="measure" aria-hidden="true"></span><code>codePanelMin</code> <span>520px</span></li>
+        <li style="--sample:44px"><span class="measure" aria-hidden="true"></span><code>headerHeight</code> <span>44px</span></li>
+        <li style="--sample:16px"><span class="measure" aria-hidden="true"></span><code>paneGap</code> <span>16px</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Radios</h2>
+    <ul class="specimens">
+        <li style="--sample:2px"><span class="corner" aria-hidden="true"></span><code>xs</code> <span>2px</span></li>
+        <li style="--sample:4px"><span class="corner" aria-hidden="true"></span><code>sm</code> <span>4px</span></li>
+        <li style="--sample:4px"><span class="corner" aria-hidden="true"></span><code>chip</code> <span>4px</span></li>
+        <li style="--sample:6px"><span class="corner" aria-hidden="true"></span><code>md</code> <span>6px</span></li>
+        <li style="--sample:8px"><span class="corner" aria-hidden="true"></span><code>lg</code> <span>8px</span></li>
+        <li style="--sample:10px"><span class="corner" aria-hidden="true"></span><code>popover</code> <span>10px</span></li>
+        <li style="--sample:10px"><span class="corner" aria-hidden="true"></span><code>base</code> <span>10px</span></li>
+        <li style="--sample:12px"><span class="corner" aria-hidden="true"></span><code>xl</code> <span>12px</span></li>
+        <li style="--sample:12px"><span class="corner" aria-hidden="true"></span><code>panel</code> <span>12px</span></li>
+        <li style="--sample:16px"><span class="corner" aria-hidden="true"></span><code>xxl</code> <span>16px</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Sombras</h2>
+    <ul class="specimens">
+        <li style="--sample:0 1px 2px 0 #00000026"><span class="shadow" aria-hidden="true"></span><code>dropSm</code> <span>0 1px 2px 0 #00000026</span></li>
+        <li style="--sample:0 1px 2px 0 #0000000d"><span class="shadow" aria-hidden="true"></span><code>panel</code> <span>0 1px 2px 0 #0000000d</span></li>
+        <li style="--sample:0 2px 6px -2px #00000014"><span class="shadow" aria-hidden="true"></span><code>card</code> <span>0 2px 6px -2px #00000014</span></li>
+        <li style="--sample:0 8px 24px -8px #00000038"><span class="shadow" aria-hidden="true"></span><code>popover</code> <span>0 8px 24px -8px #00000038</span></li>
+        <li style="--sample:0 20px 25px -5px #00000033"><span class="shadow" aria-hidden="true"></span><code>menu</code> <span>0 20px 25px -5px #00000033</span></li>
+        <li style="--sample:0 8px 10px -6px #0000001a"><span class="shadow" aria-hidden="true"></span><code>menuTight</code> <span>0 8px 10px -6px #0000001a</span></li>
+        <li style="--sample:0 24px 50px -12px #0000005c"><span class="shadow" aria-hidden="true"></span><code>modal</code> <span>0 24px 50px -12px #0000005c</span></li>
+        <li style="--sample:0 32px 100px -24px #00000059"><span class="shadow" aria-hidden="true"></span><code>searchModal</code> <span>0 32px 100px -24px #00000059</span></li>
+        <li style="--sample:0 10px 28px -6px #00000038"><span class="shadow" aria-hidden="true"></span><code>dragGhost</code> <span>0 10px 28px -6px #00000038</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Movimiento</h2>
+    <p>Valores de referencia, sin reproducción ni transiciones en la lámina.</p>
+    <ul class="specimens">
+        <li><code>fast</code> <span>150ms</span></li>
+        <li><code>base</code> <span>200ms</span></li>
+        <li><code>enter</code> <span>240ms</span></li>
+        <li><code>enterSlow</code> <span>280ms</span></li>
+        <li><code>panel</code> <span>300ms</span></li>
+        <li><code>easeSmooth</code> <span>cubic-bezier(0.16, 1, 0.3, 1)</span></li>
+        <li><code>easeOut</code> <span>cubic-bezier(0, 0, 0.2, 1)</span></li>
+        <li><code>easeInOut</code> <span>cubic-bezier(0.4, 0, 0.2, 1)</span></li>
+        <li><code>easeIn</code> <span>cubic-bezier(0.4, 0, 1, 1)</span></li>
+    </ul>
+  </section>
+
+  <section id="componentes">
+    <h2>Componentes base</h2>
+    <p>Ejemplos sin acciones. La paleta muestra la separación entre piezas, no el desenfoque ni la captura de teclado del motor.</p>
+    <div class="grid">
+      <article class="sheet">
+        <h3>Pane</h3>
+        <div class="pane"><h4>Terminal</h4><code>git status --short</code></div>
+      </article>
+      <article class="sheet">
+        <h3>Botones y tecla</h3>
+        <div class="row"><span class="primary control">New session</span><span class="secondary control">Cancel</span><kbd class="key">Esc</kbd></div>
+      </article>
+      <article class="sheet">
+        <h3>Búsqueda y densidad</h3>
+        <p class="field">Search sessions</p>
+        <div class="segments"><span class="selected">Comfortable</span><span>Compact</span></div>
+      </article>
+      <article class="sheet">
+        <h3>Menú</h3>
+        <ul class="menu"><li class="selected">System default <span><span aria-hidden="true">✓</span> Seleccionado</span></li><li>Show in file manager</li><li>Copy path</li></ul>
+      </article>
+      <article class="sheet">
+        <h3>Tooltip</h3>
+        <span class="hint">Search sessions · <kbd>Ctrl+Shift+K</kbd></span>
+      </article>
+      <article class="sheet">
+        <h3>Paleta flotante</h3>
+        <div class="veil">
+          <div class="floating search">Search sessions</div>
+          <div class="floating"><div class="result">Terminal · icy</div></div>
+        </div>
+        <p><kbd>↑</kbd><kbd>↓</kbd> Navigate · <kbd>↵</kbd> Open · <kbd>Esc</kbd> Close</p>
+      </article>
+    </div>
+  </section>
+
+  <footer>Fuentes: <a href="../app/theme.ts">app/theme.ts</a> (valores) y <a href="../DESIGN.md">DESIGN.md</a> (reglas de uso).</footer>
+</main>
+</body>
+</html>

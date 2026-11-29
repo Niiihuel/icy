@@ -186,7 +186,7 @@ El sidebar, la paleta y los enlaces de la terminal usan `openBrowser`. Al pasar 
 
 **Perfil.** Cookies y caché viven en `<config>/browser`; en Linux, `~/.config/icy/browser`.
 
-**Bombeo de mensajes.** CEF corre con `external_message_pump`: icy llama a `do_message_loop_work` cuando CEF lo pide (`on_schedule_message_pump_work`) y, además, como mínimo cada 33 ms mientras haya navegadores abiertos. CEF no avisa todo su trabajo; sin ese bombeo de seguridad (el mismo que usa `cefclient`) la página se congela sin pintar ni navegar.
+**Bombeo de mensajes.** CEF corre con `external_message_pump`: icy llama a `do_message_loop_work` cuando CEF lo pide (`on_schedule_message_pump_work`) y, además, como mínimo cada 33 ms mientras haya navegadores abiertos. Tras una interacción (movimiento, clic, rueda, tecla, texto o navegación) durante 3 s, ese bombeo se acelera a cada 16 ms (un fotograma a 60 Hz). CEF no avisa todo su trabajo; sin ese bombeo de seguridad (el mismo que usa `cefclient`) la página se congela sin pintar ni navegar.
 
 **HiDPI.** El OSR de CEF en Linux ignora `ScreenInfo::device_scale_factor` y pinta a 1x, lo que en pantallas con escala se ve borroso. icy le da a CEF una pantalla 1x del tamaño del pane en píxeles del dispositivo y fija el zoom de la página en la escala de la ventana (`1.2^nivel = escala`), igual que el zoom-for-DSF de Chromium: el texto sale nítido y el tamaño CSS, `devicePixelRatio` y `srcset` se comportan como a escala nativa. Puntero, rueda y popups se convierten a píxeles del dispositivo. El zoom es por sitio en Chromium, así que se vuelve a aplicar en cada cambio de dirección y cuando cambia la escala.
 
@@ -195,7 +195,7 @@ El sidebar, la paleta y los enlaces de la terminal usan `openBrowser`. Al pasar 
 - Copia de frame por CPU en cada pintado (BGRA → RGBA): páginas con vídeo o a 60 fps consumen CPU. Mejora posible: OSR acelerado con texturas compartidas.
 - Sin composición IME: la entrada CJK no se compone dentro de la página. El pegado sí funciona (`insert_text`).
 - Sin DevTools, sin menú contextual y solo clic izquierdo.
-- Sin sandbox (`no_sandbox`) y bombeo de mensajes fijo a 16 ms mientras hay navegadores abiertos.
+- Sin sandbox (`no_sandbox`). El bombeo de mensajes es de 33 ms en reposo, de 16 ms durante 3 s tras cada interacción, y la cadencia de OSR sigue la tasa de refresco del monitor (60–240 Hz).
 
 ---
 

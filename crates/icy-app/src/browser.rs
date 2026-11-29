@@ -28,6 +28,10 @@ const OPAQUE_BG: u32 = 0xFF11_1214;
 const NO_PUMP_WORK: i64 = i64::MAX;
 /// Fallback pump ceiling while browsers are open (CEF docs recommend keeping a safety timer).
 const MAX_FALLBACK_PUMP_MS: u64 = 33;
+/// Pump ceiling (one frame at 60 Hz) while the user is interacting with a browser.
+const BUSY_PUMP_MS: u64 = 16;
+/// How long after an interaction the busy pump ceiling stays in effect.
+const BUSY_PUMP_WINDOW: Duration = Duration::from_secs(3);
 /// Bound how long one `about_to_wait` burst pumps immediate CEF tasks so winit stays responsive.
 const MAX_PUMP_BURST: Duration = Duration::from_millis(4);
 const MAX_PUMP_STEPS: usize = 6;
@@ -147,6 +151,8 @@ struct PumpSchedule {
     start: Instant,
     due_ms: AtomicI64,
     notified: AtomicBool,
+    /// Elapsed ms until which `ceiling_ms` returns `BUSY_PUMP_MS`.
+    busy_until_ms: AtomicI64,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -156,6 +162,7 @@ impl PumpSchedule {
             start: Instant::now(),
             due_ms: AtomicI64::new(NO_PUMP_WORK),
             notified: AtomicBool::new(false),
+            busy_until_ms: AtomicI64::new(0),
             wake: Box::new(wake),
         })
     }
@@ -166,10 +173,30 @@ impl PumpSchedule {
             .min((i64::MAX - 10_000) as u128) as i64
     }
 
+    /// Pump interval in effect at `now_ms`: a frame while busy, the safety ceiling otherwise.
+    fn ceiling_ms(&self, now_ms: i64) -> i64 {
+        if now_ms < self.busy_until_ms.load(Ordering::Acquire) {
+            BUSY_PUMP_MS as i64
+        } else {
+            MAX_FALLBACK_PUMP_MS as i64
+        }
+    }
+
+    /// Called on user input or navigation: pumps at the next frame and keeps the busy cadence
+    /// for `BUSY_PUMP_WINDOW`.
+    fn mark_busy(&self) {
+        let now_ms = self.elapsed_ms(Instant::now());
+        let window_ms = BUSY_PUMP_WINDOW.as_millis() as i64;
+        self.busy_until_ms
+            .store(now_ms + window_ms, Ordering::Release);
+        self.due_ms
+            .fetch_min(now_ms + BUSY_PUMP_MS as i64, Ordering::AcqRel);
+    }
+
     /// Called by CEF from any thread when work needs to be pumped after `delay_ms`.
     fn schedule(&self, delay_ms: i64) {
         let now_ms = self.elapsed_ms(Instant::now());
-        let target = now_ms.saturating_add(delay_ms.clamp(0, MAX_FALLBACK_PUMP_MS as i64));
+        let target = now_ms.saturating_add(delay_ms.clamp(0, self.ceiling_ms(now_ms)));
         let prev = self.due_ms.fetch_min(target, Ordering::AcqRel);
         let earlier = target < prev;
         let first = !self.notified.swap(true, Ordering::AcqRel);
@@ -181,7 +208,8 @@ impl PumpSchedule {
     /// After a pump the next one is the safety pump: CEF does not schedule all of its work (a
     /// navigation stalls without it), so cefclient also pumps at least every 33 ms.
     fn clear(&self) {
-        let fallback = self.elapsed_ms(Instant::now()) + MAX_FALLBACK_PUMP_MS as i64;
+        let now_ms = self.elapsed_ms(Instant::now());
+        let fallback = now_ms + self.ceiling_ms(now_ms);
         self.due_ms.store(fallback, Ordering::Release);
         self.notified.store(false, Ordering::Release);
     }
@@ -189,11 +217,11 @@ impl PumpSchedule {
     fn next_deadline(&self, now: Instant) -> Instant {
         let now_ms = self.elapsed_ms(now);
         let due = self.due_ms.load(Ordering::Acquire);
+        let ceiling = self.ceiling_ms(now_ms);
         let wait_ms = if due == NO_PUMP_WORK {
-            MAX_FALLBACK_PUMP_MS
+            ceiling as u64
         } else {
-            due.saturating_sub(now_ms)
-                .clamp(0, MAX_FALLBACK_PUMP_MS as i64) as u64
+            due.saturating_sub(now_ms).clamp(0, ceiling) as u64
         };
         now + Duration::from_millis(wait_ms)
     }
@@ -545,6 +573,7 @@ impl Browsers {
     }
 
     pub fn apply(&mut self, command: Command) {
+        self.pump.mark_busy();
         match command {
             Command::Open {
                 id,
@@ -731,9 +760,9 @@ impl Browsers {
         }
     }
 
-    /// Matches CEF's OSR cadence to the active monitor's refresh rate (clamped 60..=144 Hz).
+    /// Matches CEF's OSR cadence to the active monitor's refresh rate (clamped 60..=240 Hz).
     pub fn set_refresh_rate(&mut self, fps: i32) {
-        let fps = fps.clamp(60, 144);
+        let fps = fps.clamp(60, 240);
         if self.refresh_rate == fps {
             return;
         }
@@ -747,6 +776,7 @@ impl Browsers {
 
     /// `point` is in logical pixels of the browser's view; `mods` comes from `cef_modifiers`.
     pub fn mouse_move(&self, id: u64, point: [f32; 2], mods: u32, leave: bool) {
+        self.pump.mark_busy();
         if let Some(host) = self.host(id) {
             let event = self.mouse_event(point, mods);
             host.send_mouse_move_event(Some(&event), leave as _);
@@ -754,6 +784,7 @@ impl Browsers {
     }
 
     pub fn mouse_click(&self, id: u64, point: [f32; 2], mods: u32, up: bool, clicks: i32) {
+        self.pump.mark_busy();
         if let Some(host) = self.host(id) {
             let event = self.mouse_event(point, mods);
             if !up {
@@ -766,6 +797,7 @@ impl Browsers {
 
     /// `dx`/`dy` are logical pixels, like `point`.
     pub fn wheel(&self, id: u64, point: [f32; 2], mods: u32, dx: i32, dy: i32) {
+        self.pump.mark_busy();
         if let Some(host) = self.host(id) {
             let event = self.mouse_event(point, mods);
             let [dx, dy] = [dx, dy].map(|d| (d as f32 * self.scale.get().max(0.5)).round() as i32);
@@ -785,6 +817,7 @@ impl Browsers {
 
     /// Forwards one key event: a raw key down/up, plus a char event per typed UTF-16 unit on press.
     pub fn key(&self, id: u64, event: &WinitKeyEvent, mods: ModifiersState) {
+        self.pump.mark_busy();
         let Some(host) = self.host(id) else { return };
         let windows_key_code = vk_code(&event.key_without_modifiers());
         let mut key = cef::KeyEvent {
@@ -816,6 +849,7 @@ impl Browsers {
 
     /// Commits typed text (paste) into the page's focused field.
     pub fn insert_text(&self, id: u64, text: &str) {
+        self.pump.mark_busy();
         if let Some(host) = self.host(id) {
             host.ime_commit_text(Some(&text.into()), None, 1);
         }
@@ -1519,5 +1553,17 @@ mod tests {
         // Without new requests the safety pump still comes due.
         let later = Instant::now() + Duration::from_millis(MAX_FALLBACK_PUMP_MS + 1);
         assert!(schedule.is_due(later));
+    }
+
+    #[test]
+    fn pump_ceiling_is_a_frame_while_busy_and_the_safety_pump_after() {
+        let schedule = PumpSchedule::new(|| {});
+        let now_ms = schedule.elapsed_ms(Instant::now());
+        assert_eq!(schedule.ceiling_ms(now_ms), MAX_FALLBACK_PUMP_MS as i64);
+        schedule.mark_busy();
+        assert_eq!(schedule.ceiling_ms(now_ms), BUSY_PUMP_MS as i64);
+        let until = schedule.busy_until_ms.load(Ordering::Acquire);
+        assert_eq!(schedule.ceiling_ms(until - 1), BUSY_PUMP_MS as i64);
+        assert_eq!(schedule.ceiling_ms(until), MAX_FALLBACK_PUMP_MS as i64);
     }
 }

@@ -721,6 +721,7 @@ function ExpandedSidebar(): Element {
         right={<CountPill count={() => String(projectChanges().files.length)} />}
       />
       <SidebarNavRow icon="globe" label="Browser" onPress={() => openBrowser()} />
+      <SidebarNavRow icon="columns" label="Canvas" onPress={() => showTile("canvas")} />
       <SidebarNavRow
         icon="dashboard"
         label="Metrics"
@@ -974,6 +975,7 @@ function CompactSidebar(): Element {
       <RailButton label="Add project folder" icon="folder-open" onPress={() => showProjectDialog("add")} />
       <RailButton label="Git" icon="git-branch" onPress={openReviewTab} />
       <RailButton label="Browser" icon="globe" onPress={() => openBrowser()} />
+      <RailButton label="Canvas" icon="columns" onPress={() => showTile("canvas")} />
       <RailButton label="Metrics" icon="dashboard" onPress={openMetricsTab} />
 
       <RailDivider />

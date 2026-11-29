@@ -15,6 +15,7 @@ const APP_FILES: &[&str] = &[
     "app/sidebar.tsx",
     "app/terminal.tsx",
     "app/tiling.tsx",
+    "app/canvas.tsx",
     "app/panel.tsx",
     "app/browser.tsx",
     "app/editor.tsx",

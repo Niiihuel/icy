@@ -1140,6 +1140,22 @@ function smoothTransition(property: Property, duration = motion.base): Transitio
   };
 }
 
+const canvasLayout = {
+  inset: spacing.unit * 3,
+  originX: spacing.unit * 4,
+  originY: spacing.toolbar + spacing.unit * 6,
+  markerSize: spacing.unit * 2,
+  gridStep: spacing.unit * 8,
+  gridWidth: spacing.hairline,
+  gridAlpha: 0.18,
+  barPadding: spacing.unit,
+  gap: spacing.unit,
+  controlHeight: spacing.control,
+  readoutWidth: spacing.controlLg + spacing.unit,
+  controlRadius: radii.md,
+  controlMotion: motion.fast,
+};
+
 // Canvas First: the scrim fades independently; the card expands away from its centre on dismissal.
 const canvasFirstOverlay = {
   enterScale: 1.22,

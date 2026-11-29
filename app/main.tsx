@@ -53,6 +53,8 @@ onHost(function (message: { view?: string; data?: any }) {
     cliUsageState.value = message.data;
   } else if (message.view === "horizontalScroll") {
     scrollHoveredStrip(message.data.delta, message.data.smooth);
+  } else if (message.view === "canvasWheel" || message.view === "canvasPinch") {
+    zoomHoveredCanvas(message.view, message.data);
   } else if (message.view === "metricsPointer") {
     updateMetricsPointer(message.data);
   } else if (message.view === "releaseGlowRect") {

@@ -113,6 +113,15 @@ pub static OVERVIEW_CAPTURE: std::sync::atomic::AtomicBool =
 pub static HORIZONTAL_SCROLL_CAPTURE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+pub static CANVAS_HOVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn canvas_gesture_capture() -> bool {
+    CANVAS_HOVER.load(Ordering::Relaxed)
+        && !PALETTE_CAPTURE.load(Ordering::Relaxed)
+        && !OVERVIEW_CAPTURE.load(Ordering::Relaxed)
+        && !modal_capture()
+}
+
 /// The hovered Metrics chart's node, or zero when no chart needs pointer positions.
 pub static METRICS_POINTER_TARGET: AtomicU16 = AtomicU16::new(0);
 pub static AGENT_SHORTCUT_COUNT: AtomicU16 = AtomicU16::new(0);
@@ -717,6 +726,9 @@ impl AppWindow {
             [p.x, p.y]
         });
         self.pointer = point;
+        if point.is_none() {
+            CANVAS_HOVER.store(false, Ordering::Relaxed);
+        }
         if let (Some(mut selection), Some(point)) = (self.term_selection, point)
             && selection.held
         {
@@ -790,6 +802,15 @@ impl AppWindow {
         let palette = PALETTE_CAPTURE.load(Ordering::Relaxed);
         let overview = !palette && OVERVIEW_CAPTURE.load(Ordering::Relaxed);
         let overlay = palette || overview;
+        if canvas_gesture_capture() {
+            let delta = if y == 0. { x } else { y };
+            if delta.is_finite() && delta != 0. {
+                self.host
+                    .push(format!(r#"{{"view":"canvasWheel","data":{delta}}}"#));
+                self.request_redraw();
+            }
+            return;
+        }
         let shifted_wheel = !palette
             && self.modifiers.shift_key()
             && x == 0.
@@ -1433,6 +1454,13 @@ impl ApplicationHandler for AppWindow {
                         "zoomOut"
                     }));
                 }
+            }
+            WindowEvent::PinchGesture { delta, .. }
+                if canvas_gesture_capture() && delta.is_finite() && delta != 0. =>
+            {
+                self.host
+                    .push(format!(r#"{{"view":"canvasPinch","data":{delta}}}"#));
+                self.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::Focused(focused) => {

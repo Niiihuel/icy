@@ -300,7 +300,7 @@ interface ChangeSetView {
 
 // Compositor windows that are not terminals. Every one is a pane of the same tiling as the
 // terminals (one tab row, one focus, one fullscreen / overview); the host only knows their ids.
-type TileKind = "files" | "review" | "overview" | "metrics" | "archived" | "file" | "diff" | "browser";
+type TileKind = "files" | "review" | "overview" | "metrics" | "archived" | "file" | "diff" | "browser" | "canvas";
 
 interface TileSpec {
   kind: TileKind;
@@ -910,6 +910,7 @@ function tileTitle(spec: TileSpec, id?: number): string {
   if (spec.kind === "files") return basename(spec.cwd ?? "") || "Files";
   if (spec.kind === "metrics") return "Metrics";
   if (spec.kind === "archived") return "Archived";
+  if (spec.kind === "canvas") return "Canvas";
   if (spec.kind === "browser") {
     const state = browserStates.value[id ?? 0];
     const url = state?.url || spec.url;
@@ -928,6 +929,7 @@ function tileGlyph(spec: TileSpec): string {
     file: "file-code",
     diff: "file-diff",
     browser: "globe",
+    canvas: "columns",
   }[spec.kind];
 }
 
@@ -977,9 +979,9 @@ function focusTile(id: number): void {
   else selectSession(id);
 }
 
-type SingleTileKind = "files" | "review" | "overview" | "metrics" | "archived";
+type SingleTileKind = "files" | "review" | "overview" | "metrics" | "archived" | "canvas";
 
-// Files / Review / Overview / Metrics are single windows: focus the open one, or open it.
+// For a single-window kind, focus the matching pane or open it.
 function showTile(kind: SingleTileKind, cwd = workspacePath.value): void {
   const id = findTile((s) => tileMatches(s, kind, cwd));
   if (id === undefined) openTile({ kind, path: "", cwd });

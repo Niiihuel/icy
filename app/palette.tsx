@@ -96,6 +96,7 @@ function launcherGroups(q: string, cwd: string): PaletteGroup[] {
     { key: "files", icon: "folder", label: "Open File", onSelect: () => showTile("files", cwd) },
     { key: "review", icon: "git-branch", label: "Git", onSelect: () => showTile("review", cwd) },
     { key: "browser", icon: "globe", label: "Browser", onSelect: () => openBrowser(undefined, cwd) },
+    { key: "canvas", icon: "columns", label: "Canvas", onSelect: () => showTile("canvas", cwd) },
     { key: "metrics", icon: "dashboard", label: "Metrics", onSelect: openMetricsTab },
   ];
   if (localUrl) actions.push({ key: "local-url", icon: "globe", label: "Open local URL", detail: localUrl.target,

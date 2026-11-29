@@ -3495,6 +3495,11 @@ fn handle_request(
             window::HORIZONTAL_SCROLL_CAPTURE.store(on, std::sync::atomic::Ordering::Relaxed);
             Ok("ok".into())
         }
+        "canvasHover" => {
+            let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
+            window::CANVAS_HOVER.store(on, std::sync::atomic::Ordering::Relaxed);
+            Ok("ok".into())
+        }
         "metricsPointer" => {
             let id = payload
                 .get("id")

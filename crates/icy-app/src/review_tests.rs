@@ -635,8 +635,10 @@ fn updater_modal_canvas_first(open: &str, label: &str, expected_width: f32) {
 fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
     let (mut host, rx) = updater_modal_host("releaseNotesOpen", [360, 360]);
     host.set_reduced_motion(true);
-    let mut cfg = config::IcyConfig::default();
-    cfg.auto_restart_update = false;
+    let cfg = config::IcyConfig {
+        auto_restart_update: false,
+        ..config::IcyConfig::default()
+    };
     host.push(json!({"view": "config", "data": &cfg}).to_string());
     let mut state = updater::UpdateState::initial();
     state.current_version = "1.0.0".into();
@@ -2586,6 +2588,148 @@ fn directory_loader_lists_all_entries_and_keeps_missing_folders_empty() {
             .is_empty()
     );
     let _ = std::fs::remove_dir_all(cwd);
+}
+
+fn canvas_pane_label(frame: &Frame, label: &str) -> [f32; 4] {
+    frame
+        .items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::Text { text, rect, .. } if text == label => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {label}"))
+}
+
+fn canvas_pane_host() -> (Host, mpsc::Receiver<Value>, Workspaces) {
+    let (tx, rx) = mpsc::channel();
+    let mut host =
+        Host::with_request_handler(APP.into(), "{}".into(), TextEngine::default(), move |raw| {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            let response = if request["type"] == "openTile" { "2" } else { "ok" };
+            tx.send(request).unwrap();
+            Ok(response.into())
+        })
+        .unwrap();
+    install_fonts(&mut host);
+    install_images_on_host(&mut host, 1.);
+    let tiling = Workspaces::new(1, TilingMode::Niri);
+    for (view, data) in [
+        ("viewport", json!([640, 800])),
+        ("workspace", json!("/project")),
+        ("tiling", json!(tiling.snapshot())),
+        ("sessions", json!({"activeId": 1, "archivedCount": 0, "items": [
+            {"id": 1, "title": "Shell", "cli": "terminal", "cwd": "/project", "alive": true}
+        ]})),
+    ] {
+        host.push(json!({"view": view, "data": data}).to_string());
+    }
+    frame(&mut host);
+    (host, rx, tiling)
+}
+
+#[test]
+fn canvas_pane_opens_from_launcher_and_sidebar() {
+    for entry in ["launcher", "sidebar", "rail"] {
+        let (mut host, rx, mut tiling) = canvas_pane_host();
+        match entry {
+            "launcher" => {
+                host.push(json!({"view": "modalKey", "data": "panel.side"}).to_string());
+                frame(&mut host);
+                host.edit(&[jsnir::editor::EditorEvent::Insert("canvas".into())]);
+                canvas_pane_label(&frame(&mut host), "Canvas");
+                assert!(!rx.try_iter().any(|r| r["type"] == "openTile"));
+                host.push(json!({"view": "modalKey", "data": "enter"}).to_string());
+                frame(&mut host);
+            }
+            "rail" => {
+                let click_glyph = |host: &mut Host, name, max_x| {
+                    let glyph = icons::load_static(1.)
+                        .into_iter()
+                        .find(|p| p.0 == name)
+                        .unwrap()
+                        .1;
+                    let [x, y, w, h] = frame(host)
+                        .items
+                        .iter()
+                        .find_map(|item| match item {
+                            Item::Image { image, rect, .. }
+                                if image.rgba.as_ref() == glyph && rect[0] < max_x =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {name} sidebar button"));
+                    updater_modal_click(host, [x + w / 2., y + h / 2.]);
+                };
+                click_glyph(&mut host, "glyph:panel-left", 224.);
+                click_glyph(&mut host, "glyph:columns", 52.);
+            }
+            _ => {
+                let [x, y, w, h] = canvas_pane_label(&frame(&mut host), "Canvas");
+                updater_modal_click(&mut host, [x + w / 2., y + h / 2.]);
+            }
+        }
+        // Flush the host's queued pointer events before draining the request channel.
+        frame(&mut host);
+        assert_eq!(
+            rx.try_iter().filter(|r| r["type"] == "openTile").collect::<Vec<_>>(),
+            [json!({"type": "openTile", "stack": false, "cwd": "/project"})],
+            "{entry}"
+        );
+        tiling.open_pane(2, false);
+        host.push(json!({"view": "tiling", "data": tiling.snapshot()}).to_string());
+        let rendered = frame(&mut host);
+        for label in ["Workspace origin", "−", "100%", "+", "Reset view"] {
+            canvas_pane_label(&rendered, label);
+        }
+    }
+}
+
+#[test]
+fn canvas_pane_camera_buttons_drag_and_host_gestures() {
+    use jsnir::editor::PointSelection;
+    let (mut host, rx, mut tiling) = canvas_pane_host();
+    let click_label = |host: &mut Host, label| {
+        let [x, y, w, h] = canvas_pane_label(&frame(host), label);
+        updater_modal_click(host, [x + w / 2., y + h / 2.]);
+        frame(host)
+    };
+    click_label(&mut host, "Canvas");
+    tiling.open_pane(2, false);
+    host.push(json!({"view": "tiling", "data": tiling.snapshot()}).to_string());
+    let initial = canvas_pane_label(&frame(&mut host), "Workspace origin");
+    canvas_pane_label(&click_label(&mut host, "+"), "125%");
+    canvas_pane_label(&click_label(&mut host, "−"), "100%");
+
+    let [x, y, _, _] = initial;
+    host.pointer_move(Some([x, y]));
+    host.pointer_down(PointSelection::Place);
+    host.pointer_move(Some([x + 24., y + 18.]));
+    host.pointer_up();
+    let panned = canvas_pane_label(&frame(&mut host), "Workspace origin");
+    assert_eq!([panned[0] - x, panned[1] - y], [24., 18.]);
+    assert!(rx.try_iter().any(|r| r == json!({"type": "canvasHover", "on": true})));
+
+    for (view, delta, zoom) in [
+        ("canvasWheel", 40., "125%"),
+        ("canvasPinch", 0.2, "145%"),
+        ("canvasWheel", 4000., "250%"),
+        ("canvasPinch", -4., "40%"),
+    ] {
+        host.push(json!({"view": view, "data": delta}).to_string());
+        canvas_pane_label(&frame(&mut host), zoom);
+    }
+    let reset = click_label(&mut host, "Reset view");
+    canvas_pane_label(&reset, "100%");
+    assert_eq!(canvas_pane_label(&reset, "Workspace origin"), initial);
+    host.pointer_move(None);
+    frame(&mut host);
+    assert!(rx.try_iter().any(|r| r == json!({"type": "canvasHover", "on": false})));
+    host.push(json!({"view": "canvasWheel", "data": 40}).to_string());
+    canvas_pane_label(&frame(&mut host), "100%");
 }
 
 #[test]

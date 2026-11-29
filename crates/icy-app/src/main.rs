@@ -66,7 +66,7 @@ const DEFAULT_ROWS: u16 = 38;
 // Only the newest foreground document may navigate the preview window.
 static VIEWER_GENERATION: AtomicU64 = AtomicU64::new(0);
 const SCREEN_FRAME_MIN_INTERVAL: Duration = Duration::from_millis(16);
-const SESSION_STATUS_INTERVAL: Duration = Duration::from_millis(125);
+const SESSION_STATUS_INTERVAL: Duration = Duration::from_millis(250);
 /// How often the sidebar usage meters rescan local transcripts.
 const CLI_USAGE_REFRESH: Duration = Duration::from_secs(120);
 /// Live limit endpoints (Claude OAuth usage, `agy /usage`, Grok billing); Orca never polls them
@@ -133,14 +133,14 @@ struct RowPayload {
     links: Vec<LinkPayload>,
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 struct ScreenPayload {
     #[serde(flatten)]
     meta: ScreenMeta,
     rows: Vec<Arc<RowPayload>>,
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScreenMeta {
     cols: u16,
@@ -154,7 +154,7 @@ struct ScreenMeta {
     images: Vec<ImagePayload>,
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ImagePayload {
     key: String,
@@ -169,6 +169,7 @@ struct ImagePayload {
 struct TerminalSnapshot {
     id: u64,
     cwd: PathBuf,
+    revision: u64,
     screen: Screen,
     placements: Vec<VisibleImage>,
 }
@@ -675,7 +676,7 @@ enum BridgeEvent {
 }
 
 struct SessionManager {
-    sessions: Vec<Terminal>,
+    sessions: Vec<Arc<Terminal>>,
     session_client: Option<Arc<SessionClient>>,
     /// niri workspaces; single-window operations reach the active one through `Deref`.
     tiling: Workspaces,
@@ -783,7 +784,7 @@ impl SessionManager {
         self.sessions = attachment
             .terminals
             .into_iter()
-            .map(|info| client.terminal(info))
+            .map(|info| Arc::new(client.terminal(info)))
             .collect();
         if let Some(mut layout) = attachment.layout {
             for pane in layout.all_panes() {
@@ -826,7 +827,16 @@ impl SessionManager {
     /// The session that owns the keyboard: only when the focused tile is a terminal.
     fn focused_terminal(&self) -> Option<&Terminal> {
         let id = self.active_id();
-        self.sessions.iter().find(|s| s.id == id)
+        self.sessions.iter().find(|s| s.id == id).map(Arc::as_ref)
+    }
+
+    fn focused_terminal_handle(&self) -> Option<Arc<Terminal>> {
+        let id = self.active_id();
+        self.sessions.iter().find(|s| s.id == id).cloned()
+    }
+
+    fn terminal_handle(&self, id: u64) -> Option<Arc<Terminal>> {
+        self.sessions.iter().find(|s| s.id == id).cloned()
     }
 
     fn workspace_dir(&self) -> &Path {
@@ -852,6 +862,7 @@ impl SessionManager {
                 .pane_order()
                 .into_iter()
                 .find_map(|id| self.sessions.iter().find(|s| s.id == id && s.cwd() == dir))
+                .map(Arc::as_ref)
         })
     }
 
@@ -865,7 +876,7 @@ impl SessionManager {
         VIEWER_GENERATION.fetch_add(1, Ordering::Relaxed);
         let session = session.into();
         let id = session.id;
-        self.sessions.push(session);
+        self.sessions.push(Arc::new(session));
         self.tiling.open_pane(id, stack_vertical);
         let _ = self.apply_tiled_sizes();
         id
@@ -1239,27 +1250,7 @@ impl SessionManager {
     }
 
     fn sessions_payload(&self) -> SessionsPayload {
-        let mut archived = Vec::with_capacity(self.archived.len());
-        let mut items = Vec::new();
-        for session in &self.sessions {
-            let info = session.info();
-            if let Some(&archived_at) = self.archived.get(&info.id) {
-                archived.push(ArchivedSession {
-                    session: info,
-                    archived_at,
-                });
-            } else {
-                items.push(info);
-            }
-        }
-        archived
-            .sort_unstable_by_key(|entry| std::cmp::Reverse((entry.archived_at, entry.session.id)));
-        SessionsPayload {
-            active_id: self.active_id(),
-            archived_count: u32::try_from(archived.len()).unwrap_or(u32::MAX),
-            archived,
-            items,
-        }
+        build_sessions_payload(&self.sessions, self.active_id(), &self.archived)
     }
 
     fn tiling_snapshot(&self) -> TilingView {
@@ -1267,14 +1258,7 @@ impl SessionManager {
     }
 
     fn take_image_uploads(&self) -> Vec<(String, icy_core::graphics::ImageData)> {
-        self.sessions
-            .iter()
-            .flat_map(|s| {
-                s.take_image_uploads()
-                    .into_iter()
-                    .map(|(seq, data)| (term_image_key(s.id, seq), data))
-            })
-            .collect()
+        take_image_uploads_from(&self.sessions)
     }
 
     fn visible_terminals(&self) -> impl Iterator<Item = &Terminal> {
@@ -1283,8 +1267,31 @@ impl SessionManager {
         } else {
             self.tiling.visible_pane_ids()
         };
+        ids.into_iter().filter_map(|id| {
+            self.sessions
+                .iter()
+                .find(|session| session.id == id)
+                .map(Arc::as_ref)
+        })
+    }
+
+    fn visible_terminal_handles(&self) -> Vec<Arc<Terminal>> {
+        let ids: Vec<u64> = if self.overview {
+            self.tiling.all_panes()
+        } else {
+            self.tiling.visible_pane_ids()
+        };
         ids.into_iter()
-            .filter_map(|id| self.sessions.iter().find(|s| s.id == id))
+            .filter_map(|id| self.sessions.iter().find(|s| s.id == id).cloned())
+            .collect()
+    }
+
+    fn context_terminal_handle(&self) -> Option<Arc<Terminal>> {
+        let id = self.context_terminal()?.id;
+        self.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .cloned()
     }
 
     fn visible_screens(&self) -> BTreeMap<String, ScreenPayload> {
@@ -1486,9 +1493,21 @@ impl TerminalSnapshot {
         Self {
             id: session.id,
             cwd: session.cwd().to_path_buf(),
+            revision: 0,
             screen,
             placements,
         }
+    }
+
+    fn capture_if_changed(session: &Terminal, previous: Option<u64>) -> Option<Self> {
+        let (revision, screen, placements) = session.frame_since(previous)?;
+        Some(Self {
+            id: session.id,
+            cwd: session.cwd().to_path_buf(),
+            revision,
+            screen,
+            placements,
+        })
     }
 
     fn into_payload(self, cache: &mut TerminalRowCache) -> ScreenPayload {
@@ -1497,6 +1516,7 @@ impl TerminalSnapshot {
             cwd,
             screen,
             placements,
+            ..
         } = self;
         let images = placements
             .into_iter()
@@ -1526,6 +1546,46 @@ impl TerminalSnapshot {
             rows,
         }
     }
+}
+
+fn build_sessions_payload(
+    handles: &[Arc<Terminal>],
+    active_id: u64,
+    archived_map: &BTreeMap<u64, u64>,
+) -> SessionsPayload {
+    let mut archived = Vec::with_capacity(archived_map.len());
+    let mut items = Vec::new();
+    for session in handles {
+        let info = session.info();
+        if let Some(&archived_at) = archived_map.get(&info.id) {
+            archived.push(ArchivedSession {
+                session: info,
+                archived_at,
+            });
+        } else {
+            items.push(info);
+        }
+    }
+    archived.sort_unstable_by_key(|entry| std::cmp::Reverse((entry.archived_at, entry.session.id)));
+    SessionsPayload {
+        active_id,
+        archived_count: u32::try_from(archived.len()).unwrap_or(u32::MAX),
+        archived,
+        items,
+    }
+}
+
+fn take_image_uploads_from(
+    handles: &[Arc<Terminal>],
+) -> Vec<(String, icy_core::graphics::ImageData)> {
+    handles
+        .iter()
+        .flat_map(|s| {
+            s.take_image_uploads()
+                .into_iter()
+                .map(|(seq, data)| (term_image_key(s.id, seq), data))
+        })
+        .collect()
 }
 
 fn build_screen_payload(session: &Terminal) -> ScreenPayload {
@@ -1607,14 +1667,17 @@ fn terminal_rows_payload(
             group_end += 1;
         }
         let group_range = group_start..group_end + 1;
-        // Reuse whole logical lines. Links can span rows, change as files appear, or contain
-        // diff previews taken from later rows, so keep resolving those lines on every frame.
+        // Reuse whole logical lines, including stable URLs and paths that already resolve.
+        // Missing files are revalidated because they may appear later; diff previews also depend
+        // on following rows and therefore bypass the cache.
         if cache.source.get(group_range.clone()) == Some(&screen_rows[group_range.clone()])
             && (group_start == 0 || !cache.source[group_start - 1].wrapped)
             && (!screen_rows[group_end].wrapped || cache.source.len() == screen_rows.len())
-            && cache.rendered[group_range.clone()]
-                .iter()
-                .all(|row| row.links.is_empty())
+            && cache.rendered[group_range.clone()].iter().all(|row| {
+                row.links
+                    .iter()
+                    .all(|link| link.resolved && link.kind != RefKind::Diff)
+            })
         {
             rows.extend_from_slice(&cache.rendered[group_range]);
             group_start = group_end + 1;
@@ -2911,7 +2974,7 @@ fn handle_request(
                 .sessions
                 .iter()
                 .find(|session| Some(session.id) == id)
-                .map(build_screen_payload);
+                .map(|session| build_screen_payload(session));
             serde_json::to_string(&screen).map_err(|e| e.to_string())
         }
         "tilingAction" => {
@@ -3529,8 +3592,9 @@ fn run_bridge(
     let mut graph_pictures = std::collections::HashSet::new();
     // Icon overrides of the active theme currently pushed over the built-in glyphs.
     let mut applied_icons: BTreeMap<String, String> = BTreeMap::new();
-    let mut sent_screens = None;
+    let mut sent_screens: Option<TerminalScreens> = None;
     let mut rendered_rows = BTreeMap::<u64, TerminalRowCache>::new();
+    let mut captured_revisions = BTreeMap::<u64, u64>::new();
     let mut screen_dirty = false;
     let mut frame_sequence = 0;
     let mut pending_frame = None;
@@ -3555,9 +3619,12 @@ fn run_bridge(
         let update_deadline = update_can_check
             .then(|| update_schedule.deadline())
             .flatten();
+        let screen_deadline = (screen_dirty && pending_frame.is_none())
+            .then_some(last_screen_push + SCREEN_FRAME_MIN_INTERVAL);
         let deadline = sync_deadline
             .into_iter()
             .chain(status_deadline)
+            .chain(screen_deadline)
             .chain(agent_notifications.deadline())
             .chain(update_deadline)
             .min();
@@ -3608,6 +3675,7 @@ fn run_bridge(
                 previous_sessions = None;
                 sent_screens = None;
                 rendered_rows.clear();
+                captured_revisions.clear();
                 pending_frame = None;
                 need_keybinds = true;
                 need_sessions = true;
@@ -3937,31 +4005,39 @@ fn run_bridge(
         if need_tiling || need_sessions {
             status_dirty = false;
             next_status_refresh = now + SESSION_STATUS_INTERVAL;
-            let (sessions, updated_layout, notices) = {
+            let (session_handles, active_id, archived_map, preferences, clis, updated_layout) = {
                 let guard = manager.lock().unwrap();
                 let updated_layout = need_tiling.then(|| {
                     guard.save_terminal_layout();
                     (guard.tiling_snapshot(), guard.workspace_dir().to_path_buf())
                 });
-                let sessions = guard.sessions_payload();
-                let preferences = guard.config.agent_notifications;
-                let notices = if preferences.finished || preferences.needs_input {
-                    let focused = pusher.focused().then_some(sessions.active_id);
-                    agent_notifications
-                        .observe(&sessions.items, Instant::now())
-                        .into_iter()
-                        .filter(|(session, notice)| {
-                            preferences.allows(*notice, focused == Some(session.id))
-                        })
-                        .map(|(session, notice)| {
-                            desktop_notifications::agent_notice(session, notice, &guard.config.clis)
-                        })
-                        .collect()
-                } else {
-                    agent_notifications = AgentNotifications::default();
-                    Vec::new()
-                };
-                (sessions, updated_layout, notices)
+                (
+                    guard.sessions.clone(),
+                    guard.active_id(),
+                    guard.archived.clone(),
+                    guard.config.agent_notifications,
+                    guard.config.clis.clone(),
+                    updated_layout,
+                )
+            };
+            // Query session info and agent status after releasing the manager lock so keyboard
+            // input and UI requests never wait on background CLI IPC or `/proc` scans.
+            let sessions = build_sessions_payload(&session_handles, active_id, &archived_map);
+            let notices: Vec<_> = if preferences.finished || preferences.needs_input {
+                let focused = pusher.focused().then_some(sessions.active_id);
+                agent_notifications
+                    .observe(&sessions.items, Instant::now())
+                    .into_iter()
+                    .filter(|(session, notice)| {
+                        preferences.allows(*notice, focused == Some(session.id))
+                    })
+                    .map(|(session, notice)| {
+                        desktop_notifications::agent_notice(session, notice, &clis)
+                    })
+                    .collect()
+            } else {
+                agent_notifications = AgentNotifications::default();
+                Vec::new()
             };
             for notice in notices {
                 if let Err(error) = desktop_notifications.send(notice, None) {
@@ -4009,54 +4085,69 @@ fn run_bridge(
         screen_dirty |= need_screen;
         // A delta depends on the previously received rows. While one is queued, accumulate
         // PTY changes and send a single update from the latest snapshot once the UI has caught up.
-        if screen_dirty && pending_frame.is_none() {
+        if screen_dirty
+            && pending_frame.is_none()
+            && last_screen_push.elapsed() >= SCREEN_FRAME_MIN_INTERVAL
+        {
             screen_dirty = false;
-            let elapsed = last_screen_push.elapsed();
-            if elapsed < SCREEN_FRAME_MIN_INTERVAL {
-                // Keep events arriving during the delay queued for the next bridge iteration.
-                std::thread::sleep(SCREEN_FRAME_MIN_INTERVAL - elapsed);
-            }
-            let (visible, context_id, context_screen, uploads) = {
+            let (handles, context, all_sessions) = {
                 let guard = manager.lock().unwrap();
-                let visible: BTreeMap<_, _> = guard
-                    .visible_terminals()
-                    .map(|session| (session.id, TerminalSnapshot::capture(session)))
-                    .collect();
-                let context = guard.context_terminal();
-                let context_id = context.map(|session| session.id);
-                let context_screen = context
-                    .filter(|session| !visible.contains_key(&session.id))
-                    .map(TerminalSnapshot::capture);
                 (
-                    visible,
-                    context_id,
-                    context_screen,
-                    guard.take_image_uploads(),
+                    guard.visible_terminal_handles(),
+                    guard.context_terminal_handle(),
+                    guard.sessions.clone(),
                 )
             };
+            let context_id = context.as_ref().map(|session| session.id);
+            let previous = sent_screens.as_ref();
+            let mut visible = BTreeMap::new();
+            for session in handles {
+                let id = session.id;
+                let old = previous.and_then(|screens| screens.visible.get(&id));
+                let previous_revision = old.and_then(|_| captured_revisions.get(&id).copied());
+                let payload =
+                    match TerminalSnapshot::capture_if_changed(&session, previous_revision) {
+                        Some(snapshot) => {
+                            captured_revisions.insert(id, snapshot.revision);
+                            Some(snapshot.into_payload(rendered_rows.entry(id).or_default()))
+                        }
+                        None => old.cloned(),
+                    };
+                if let Some(payload) = payload {
+                    visible.insert(id, payload);
+                }
+            }
+            let context_screen = context
+                .filter(|session| !visible.contains_key(&session.id))
+                .and_then(|session| {
+                    let id = session.id;
+                    let old = previous.and_then(|screens| {
+                        (screens.context_id == Some(id))
+                            .then_some(screens.context_screen.as_ref())
+                            .flatten()
+                    });
+                    let previous_revision = old.and_then(|_| captured_revisions.get(&id).copied());
+                    match TerminalSnapshot::capture_if_changed(&session, previous_revision) {
+                        Some(snapshot) => {
+                            captured_revisions.insert(id, snapshot.revision);
+                            Some(snapshot.into_payload(rendered_rows.entry(id).or_default()))
+                        }
+                        None => old.cloned(),
+                    }
+                });
             // Textures first, so the screen that references them never shows a missing image.
-            for (key, data) in uploads {
+            for (key, data) in take_image_uploads_from(&all_sessions) {
                 if let Some((rgba, size)) = icons::decode_term_image(&data) {
                     let _ = pusher.image(key, rgba, size);
                 }
             }
             // Resolve links and diff rows after releasing the session manager for input.
             rendered_rows.retain(|id, _| Some(*id) == context_id || visible.contains_key(id));
+            captured_revisions.retain(|id, _| Some(*id) == context_id || visible.contains_key(id));
             let screens = TerminalScreens {
-                visible: visible
-                    .into_iter()
-                    .map(|(id, screen)| {
-                        (
-                            id,
-                            screen.into_payload(rendered_rows.entry(id).or_default()),
-                        )
-                    })
-                    .collect(),
+                visible,
                 context_id,
-                context_screen: context_screen.map(|screen| {
-                    let cache = rendered_rows.entry(screen.id).or_default();
-                    screen.into_payload(cache)
-                }),
+                context_screen,
             };
             if sent_screens.as_ref() != Some(&screens) {
                 frame_sequence += 1;
@@ -4260,17 +4351,17 @@ fn main() -> ExitCode {
 
     let hooks = WindowHooks {
         on_pty_input: Box::new(move |bytes| {
-            let guard = key_manager.lock().unwrap();
+            let session = key_manager.lock().unwrap().focused_terminal_handle();
             // A focused file / diff tile takes no terminal input.
-            if let Some(session) = guard.focused_terminal()
+            if let Some(session) = session
                 && session.write_input(bytes).unwrap_or(false)
             {
                 let _ = input_tx.send(BridgeEvent::PtyDirty);
             }
         }),
         on_pty_paste: Box::new(move |text| {
-            let guard = paste_manager.lock().unwrap();
-            if let Some(session) = guard.focused_terminal()
+            let session = paste_manager.lock().unwrap().focused_terminal_handle();
+            if let Some(session) = session
                 && session.paste_clipboard(text).unwrap_or(false)
             {
                 let _ = paste_tx.send(BridgeEvent::PtyDirty);
@@ -4357,16 +4448,15 @@ fn main() -> ExitCode {
         }),
         // The terminal under the pointer, focused or not: the tiling never sees this wheel.
         on_terminal_wheel: Box::new(move |id, lines, col, row| {
-            let guard = wheel_manager.lock().unwrap();
-            if let Some(session) = guard.sessions.iter().find(|s| s.id == id)
+            let session = wheel_manager.lock().unwrap().terminal_handle(id);
+            if let Some(session) = session
                 && session.wheel(lines, col, row).unwrap_or(false)
             {
                 let _ = wheel_tx.send(BridgeEvent::PtyDirty);
             }
         }),
         on_terminal_select: Box::new(move |id, action| {
-            let guard = select_manager.lock().unwrap();
-            let session = guard.sessions.iter().find(|s| s.id == id)?;
+            let session = select_manager.lock().unwrap().terminal_handle(id)?;
             match action {
                 TerminalSelect::Start(kind, at) => session.start_selection(kind, at),
                 TerminalSelect::Extend(to) => session.extend_selection(to),
@@ -4377,8 +4467,8 @@ fn main() -> ExitCode {
             None
         }),
         kitty_keys: Box::new(move || {
-            let guard = kitty_manager.lock().unwrap();
-            guard.focused_terminal().is_some_and(Terminal::kitty_keys)
+            let session = kitty_manager.lock().unwrap().focused_terminal_handle();
+            session.is_some_and(|session| session.kitty_keys())
         }),
     };
 
@@ -4401,7 +4491,7 @@ fn main() -> ExitCode {
             guard.config.keep_running_in_background,
             guard.restarting_for_update,
             guard.server_stopped,
-            guard.sessions.iter().any(Terminal::is_alive),
+            guard.sessions.iter().any(|session| session.is_alive()),
         )
     };
     if !server_stopped && (!keep_background || (restart_for_update && !has_active_sessions)) {

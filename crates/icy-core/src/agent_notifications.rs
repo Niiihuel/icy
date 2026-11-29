@@ -87,9 +87,16 @@ impl AgentNotifications {
                 cli: session.cli.clone(),
                 status: session.status,
                 present: true,
-                completion_reported: session.status == Done,
-                pending: (self.initialized && session.status == Blocked)
-                    .then_some((AgentNotice::NeedsInput, now + SETTLE)),
+                completion_reported: session.status == Done && !self.initialized,
+                pending: if !self.initialized {
+                    None
+                } else {
+                    match session.status {
+                        Blocked => Some((AgentNotice::NeedsInput, now + SETTLE)),
+                        Done => Some((AgentNotice::Finished, now + SETTLE)),
+                        _ => None,
+                    }
+                },
             };
             let state = self.sessions.entry(session.id).or_insert_with(initialize);
             if state.cli != session.cli {
@@ -216,6 +223,16 @@ mod tests {
         );
         assert!(events(&mut observer, now + SETTLE * 2, &[agent(1, Done)]).is_empty());
         assert_eq!(observer.deadline(), None);
+    }
+
+    #[test]
+    fn a_fast_task_first_seen_done_notifies_after_the_global_baseline() {
+        let now = Instant::now();
+        let mut observer = AgentNotifications::default();
+        events(&mut observer, now, &[agent(1, Idle)]);
+        let done = [agent(1, Idle), agent(2, Done)];
+        assert!(events(&mut observer, now, &done).is_empty());
+        assert_eq!(events(&mut observer, now + SETTLE, &done), [(2, Finished)]);
     }
 
     #[test]

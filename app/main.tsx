@@ -26,8 +26,7 @@ onHost(function (message: { view?: string; data?: any }) {
     setWorkspacePath(message.data);
   } else if (message.view === "terminalFrame") {
     const { sequence, screens, contextId, contextScreen } = message.data;
-    const next = mergeScreens(screensMapState.value, screens);
-    if (next !== screensMapState.value) screensMapState.value = next;
+    const next = receiveTerminalScreens(screens);
     const context = next[String(contextId)]
       ?? (contextScreen ? mergeScreen(screenState.value, contextScreen) : emptyScreen);
     if (context !== screenState.value) screenState.value = context;
@@ -36,8 +35,7 @@ onHost(function (message: { view?: string; data?: any }) {
     const next = message.data ? mergeScreen(screenState.value, message.data) : emptyScreen;
     if (next !== screenState.value) screenState.value = next;
   } else if (message.view === "screens") {
-    const next = mergeScreens(screensMapState.value, message.data ?? {});
-    if (next !== screensMapState.value) screensMapState.value = next;
+    receiveTerminalScreens(message.data ?? {});
   } else if (message.view === "browserState") {
     receiveBrowserState(message.data);
   } else if (message.view === "viewer") {

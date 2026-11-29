@@ -8,7 +8,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 pub type PtyWriterSlot = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
 pub struct PtyHandle {
-    master: Box<dyn MasterPty + Send>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
     writer: PtyWriterSlot,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     _reader: JoinHandle<()>,
@@ -75,7 +75,7 @@ impl PtyHandle {
             })?;
 
         Ok(Self {
-            master: pair.master,
+            master: Mutex::new(pair.master),
             writer: writer_slot,
             child: Mutex::new(child),
             _reader: reader_thread,
@@ -92,11 +92,14 @@ impl PtyHandle {
     }
 
     pub fn foreground_cmdline(&self) -> Option<String> {
-        crate::platform::foreground_cmdline(self.master.as_ref())
+        let master = self.master.lock().ok()?;
+        crate::platform::foreground_cmdline(master.as_ref())
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         self.master
+            .lock()
+            .map_err(|_| io::Error::other("pty lock poisoned"))?
             .resize(PtySize {
                 rows: rows.max(1),
                 cols: cols.max(2),

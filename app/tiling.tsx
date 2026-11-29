@@ -261,7 +261,11 @@ function TilingWorkspaceView(): Element {
           <For each={() => workspaceList().map((_, index) => index)} key={(index) => index}
             style={() => ({ position: "absolute", left: 0, top: 0, width: area.value[0], height: area.value[1] })}
           >
-            {(index) => <WorkspaceLayer index={index} area={() => area.value} active={layout} />}
+            {(index) => (
+              <Show when={() => overviewOpen2.value || index() === centeredWorkspace()}>
+                {() => <WorkspaceLayer index={index} area={() => area.value} active={layout} />}
+              </Show>
+            )}
           </For>
         </Box>
 

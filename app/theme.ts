@@ -1212,8 +1212,16 @@ const themesDirPath = signal<string>("~/.config/icy/themes");
 const densityMode = signal<DensityMode>("comfortable");
 const terminalFontSize = signal<number>(13);
 
+function densityValue<T>(comfortable: T, compact: T): T {
+  return densityMode.value === "compact" ? compact : comfortable;
+}
+
 function rowControlHeight(): number {
-  return densityMode.value === "compact" ? 26 : 30;
+  return densityValue(30, 26);
+}
+
+function settingsRowPadding(): [number, number, number, number] {
+  return densityValue([10, 14, 10, 14], [7, 12, 7, 12]);
 }
 
 function palette(): ThemePalette {

@@ -125,6 +125,9 @@ enum TerminalRequest {
     ScrollToBottom,
     Resize(u16, u16),
     Close,
+    /// Return a full frame only when the session's visual revision differs.
+    /// Appended at the end to preserve existing bincode variant discriminants.
+    FrameSince(Option<u64>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -471,29 +474,35 @@ impl Terminal {
         }
     }
 
-    pub fn frame(&self) -> (Screen, Vec<VisibleImage>) {
-        let (mut screen, placements) =
-            terminal_call!(self, TerminalRequest::Frame, |session: &Session| {
+    pub fn frame_since(&self, previous: Option<u64>) -> Option<(u64, Screen, Vec<VisibleImage>)> {
+        let response = terminal_call!(
+            self,
+            TerminalRequest::FrameSince(previous),
+            |session: &Session| {
+                let revision = session.revision();
+                if previous == Some(revision) {
+                    return Ok(None);
+                }
                 let screen = session.snapshot();
                 let images = session.visible_images(screen.rows_count);
-                Ok((screen, images))
-            })
-            .unwrap_or_else(|_| {
-                (
-                    Screen {
-                        cols: 0,
-                        rows_count: 0,
-                        rows: Vec::new(),
-                        display_offset: 0,
-                        cursor: CursorPos {
-                            row: 0,
-                            col: 0,
-                            visible: false,
-                        },
-                    },
-                    Vec::new(),
-                )
-            });
+                Ok(Some((revision, screen, images)))
+            }
+        );
+        let (revision, mut screen, placements) = match response {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return None,
+            // An older session server kept alive across a UI update does not know `FrameSince`.
+            Err(_) => {
+                let (screen, placements) =
+                    terminal_call!(self, TerminalRequest::Frame, |session: &Session| {
+                        let screen = session.snapshot();
+                        let images = session.visible_images(screen.rows_count);
+                        Ok((screen, images))
+                    })
+                    .ok()?;
+                (0, screen, placements)
+            }
+        };
         if let Runtime::Attached { client, images, .. } = &self.runtime {
             // A session server kept alive across a UI update can still send one run per glyph.
             for row in &mut screen.rows {
@@ -512,7 +521,28 @@ impl Terminal {
                 }
             }
         }
-        (screen, placements)
+        Some((revision, screen, placements))
+    }
+
+    pub fn frame(&self) -> (Screen, Vec<VisibleImage>) {
+        self.frame_since(None)
+            .map(|(_, screen, placements)| (screen, placements))
+            .unwrap_or_else(|| {
+                (
+                    Screen {
+                        cols: 0,
+                        rows_count: 0,
+                        rows: Vec::new(),
+                        display_offset: 0,
+                        cursor: CursorPos {
+                            row: 0,
+                            col: 0,
+                            visible: false,
+                        },
+                    },
+                    Vec::new(),
+                )
+            })
     }
 
     pub fn take_image_uploads(&self) -> Vec<(u64, ImageData)> {
@@ -645,7 +675,7 @@ impl Terminal {
 
 #[derive(Default)]
 struct State {
-    terminals: BTreeMap<u64, Session>,
+    terminals: BTreeMap<u64, Arc<Session>>,
     layout: Option<Workspaces>,
 }
 
@@ -673,28 +703,43 @@ impl Changes {
 }
 
 fn serve_terminal(
-    state: &mut State,
+    state: &Arc<Mutex<State>>,
     stream: &mut Stream,
     id: u64,
     request: TerminalRequest,
 ) -> io::Result<()> {
-    if matches!(request, TerminalRequest::Close) {
-        if let Some(layout) = &mut state.layout {
-            layout.remove_session(id);
+    let session = {
+        let mut state = state.lock().unwrap();
+        if matches!(request, TerminalRequest::Close) {
+            if let Some(layout) = &mut state.layout {
+                layout.remove_session(id);
+            }
+            // Drop closes the PTY and kills the child; socket EOF alone never enters this path.
+            state.terminals.remove(&id);
+            return reply(stream, Ok(()));
         }
-        // Drop closes the PTY and kills the child; socket EOF alone never enters this path.
-        state.terminals.remove(&id);
-        return reply(stream, Ok(()));
-    }
-    let Some(session) = state.terminals.get(&id) else {
+        state.terminals.get(&id).cloned()
+    };
+    let Some(session) = session else {
         return reply::<()>(stream, Err(io::Error::other("unknown terminal")));
     };
+    // Screen copies, PTY input and socket writes must not hold the global session lock: a large
+    // frame in one terminal cannot stall keyboard input or a small frame from another terminal.
     match request {
         TerminalRequest::Info => reply(stream, Ok(session.info())),
         TerminalRequest::Frame => {
             let screen = session.snapshot();
             let images = session.visible_images(screen.rows_count);
             reply(stream, Ok((screen, images)))
+        }
+        TerminalRequest::FrameSince(previous) => {
+            let revision = session.revision();
+            let frame = (previous != Some(revision)).then(|| {
+                let screen = session.snapshot();
+                let images = session.visible_images(screen.rows_count);
+                (revision, screen, images)
+            });
+            reply(stream, Ok(frame))
         }
         TerminalRequest::Image(seq) => reply(stream, Ok(session.image(seq))),
         TerminalRequest::Write(bytes) => reply(stream, session.write(&bytes)),
@@ -818,30 +863,36 @@ fn serve_controller(
 ) -> io::Result<()> {
     let _window = WindowGuard::enter(Arc::clone(state), Arc::clone(windows), Arc::clone(tray));
     let attachment = {
-        let state = state.lock().unwrap();
+        let (terminals, layout) = {
+            let state = state.lock().unwrap();
+            (
+                state.terminals.values().cloned().collect::<Vec<_>>(),
+                state.layout.clone(),
+            )
+        };
         Attachment {
-            terminals: state.terminals.values().map(Session::info).collect(),
-            layout: state.layout.clone(),
+            terminals: terminals.iter().map(|session| session.info()).collect(),
+            layout,
         }
     };
     reply(&mut stream, Ok(attachment))?;
     while let Ok(request) = read_frame::<Request>(&mut stream) {
+        if !running.load(Ordering::Acquire) {
+            break;
+        }
         let mut tray_dirty = false;
-        {
-            let mut state = state.lock().unwrap();
-            if !running.load(Ordering::Acquire) {
-                break;
+        match request {
+            Request::SaveLayout(layout) => {
+                state.lock().unwrap().layout = Some(layout);
+                reply(&mut stream, Ok(()))?;
             }
-            match request {
-                Request::SaveLayout(layout) => {
-                    state.layout = Some(layout);
-                    reply(&mut stream, Ok(()))?;
-                }
-                Request::Spawn {
-                    command,
-                    environment,
-                } => {
-                    let result = match state.terminals.entry(command.id) {
+            Request::Spawn {
+                command,
+                environment,
+            } => {
+                let result = {
+                    let mut state = state.lock().unwrap();
+                    match state.terminals.entry(command.id) {
                         std::collections::btree_map::Entry::Occupied(_) => {
                             Err(io::Error::other("terminal id already exists"))
                         }
@@ -855,19 +906,19 @@ fn serve_controller(
                                 .map(|session| {
                                     session.serve_images_on_demand();
                                     let info = session.info();
-                                    entry.insert(session);
+                                    entry.insert(Arc::new(session));
                                     info
                                 })
                         }
-                    };
-                    tray_dirty = result.is_ok();
-                    changes.notify();
-                    reply(&mut stream, result)?;
-                }
-                Request::Terminal(id, operation) => {
-                    tray_dirty = matches!(operation, TerminalRequest::Close);
-                    serve_terminal(&mut state, &mut stream, id, operation)?;
-                }
+                    }
+                };
+                tray_dirty = result.is_ok();
+                changes.notify();
+                reply(&mut stream, result)?;
+            }
+            Request::Terminal(id, operation) => {
+                tray_dirty = matches!(operation, TerminalRequest::Close);
+                serve_terminal(state, &mut stream, id, operation)?;
             }
         }
         if tray_dirty {
@@ -897,7 +948,14 @@ fn maintain(
         last_scan = now;
         let mut flushed = false;
         interval = WATCH_TIMEOUT;
-        for session in state.lock().unwrap().terminals.values() {
+        let sessions = state
+            .lock()
+            .unwrap()
+            .terminals
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for session in sessions {
             session.reap_if_exited();
             let (changed, deadline) = session.update_sync_timeout(now);
             flushed |= changed;

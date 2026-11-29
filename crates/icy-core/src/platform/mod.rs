@@ -19,7 +19,7 @@ use unix as os;
 #[cfg(windows)]
 use windows as os;
 
-pub use desktop_notifications::{DesktopNotification, DesktopNotifier};
+pub use desktop_notifications::{DesktopNotification, DesktopNotifier, NotificationIcon};
 pub use tray::{TrayCallbacks, TrayHandle, TrayIcon, TrayState};
 
 #[cfg(feature = "desktop-window")]

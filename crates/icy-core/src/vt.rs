@@ -850,6 +850,8 @@ mod tests {
         vt.feed(b"\x1b]7501;state=done:app=opencode\x07");
         assert_eq!(vt.agent_status("opencode", ""), AgentStatus::Done);
         vt.feed(b"\x1b]133;A\x07");
+        assert_eq!(vt.agent_status("opencode", ""), AgentStatus::Done);
+        vt.feed(b"\x1b]7501;state=working:app=opencode\x07\x1b]133;A\x07");
         assert_eq!(vt.agent_status("opencode", ""), AgentStatus::Idle);
         assert!(vt.snapshot().rows[0].plain_text().is_empty());
     }
@@ -887,6 +889,24 @@ mod tests {
         }
         vt.feed(b"\x1b]7501;state=clear\x1b\\");
         assert_eq!(vt.reported_app(), None);
+    }
+
+    #[test]
+    fn pi_completion_survives_the_next_shell_prompt_and_old_footers_still_work() {
+        let mut vt = AlacrittyVt::new(72, 8);
+        for kind in ["permission", "question", "auth"] {
+            vt.feed(format!("\x1b]7501;state=blocked:app=pi:kind={kind}\x1b\\").as_bytes());
+            assert_eq!(vt.agent_status("pi", "π - project"), AgentStatus::Blocked);
+        }
+        vt.feed(b"\x1b]7501;state=done:app=pi\x1b\\");
+        vt.feed(b"\x1b]133;A\x07");
+        assert_eq!(vt.agent_status("pi", "π - project"), AgentStatus::Done);
+
+        let mut old = AlacrittyVt::new(72, 8);
+        old.feed("⠋ Thinking…\x1b[2;1H(esc to interrupt)".as_bytes());
+        assert_eq!(old.agent_status("pi", "π - project"), AgentStatus::Working);
+        old.feed(b"\x1b[2J\x1b]9;4;4;0\x07");
+        assert_eq!(old.agent_status("pi", "π - project"), AgentStatus::Blocked);
     }
 
     #[test]

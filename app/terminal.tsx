@@ -85,19 +85,31 @@ function TerminalCellRuns(props: {
   return <Dynamic value={() => terminalFontSize.value}>
     {(size) => {
       const font = { family: fontFamilies.mono, size, lineHeight: terminalGridLayout.lineHeight };
+      const boldFont = { ...font, weight: terminalGridLayout.boldWeight };
       return <For each={() => props.row().spans} key={(span) => {
-        // A live row can replace a link between mouse-down and mouse-up.
+        const row = props.row();
+        // Plain spans reuse their slot in place so streaming text in TUIs (e.g. OpenCode)
+        // updates coordinates/text instead of remounting nodes when columns shift.
+        // Return the row's own span objects (never fresh wrapper objects) from `each`, because
+        // JSNIR mounts new `<For>` items while the `<For>` effect is still the active observer:
+        // synchronous reads of `span()` subscribe the `<For>` effect to the item signal, and
+        // fresh wrapper objects would re-trigger `existing.signal.value = item` in an infinite loop.
+        // Link spans stay keyed by column and link identity so a live row cannot swap a
+        // link between mouse-down and mouse-up.
         const index = span.linkIndex;
-        const link = index === undefined ? undefined : props.row().links[index];
-        return `${span.col}:${span.bold}:${index ?? ""}:${terminalLinkKey(link)}`;
+        const blank = span.text.trimEnd().length === 0 ? 1 : 0;
+        if (index === undefined) return `p:${row.spans.indexOf(span)}:${span.bold ? 1 : 0}:${blank}`;
+        const link = row.links[index];
+        return `l:${span.col}:${span.bold ? 1 : 0}:${index}:${terminalLinkKey(link)}`;
       }}>
         {(span) => {
-          const { bold, linkIndex } = span();
+          const initial = span();
+          const { bold, linkIndex } = initial;
+          const blank = initial.text.trimEnd().length === 0;
           const detected = linkIndex === undefined ? undefined : props.row().links[linkIndex];
           // A file path missing from the session cwd stays plain text: it could only open a "File not found" tab.
           // Its row is re-resolved on every frame, so the span becomes a link once the file exists.
           const link = detected?.kind === "file" && !detected.resolved ? undefined : detected;
-          const text = () => span().text.trimEnd();
           const onLinkHover = props.onLinkHover;
           let spanId = 0;
           let hovered = false;
@@ -106,6 +118,20 @@ function TerminalCellRuns(props: {
             onLinkHover(linkIndex, spanId, inside);
           };
           if (hover) onCleanup(() => { if (hovered) hover(false); });
+          // Pure background fill spans (shaded TUI panels, borders, padding) need no text node.
+          if (blank && !link) {
+            return <Box
+              style={() => ({
+                position: "absolute",
+                top: 0,
+                left: span().col * terminalCellWidth(),
+                width: span().cells * terminalCellWidth(),
+                height: terminalCellHeight(),
+              })}
+              paint={() => ({ background: span().selected ? terminalSelectionBg() : span().image ? accent().brandSoft : span().bg })}
+            />;
+          }
+          const text = () => span().text.trimEnd();
           return <Box ref={hover ? (id) => { spanId = id; } : undefined} onHover={hover}
             onPress={link ? () => props.onLinkPress(link) : undefined}
             style={() => ({ position: "absolute", top: 0, left: span().col * terminalCellWidth(),
@@ -113,7 +139,7 @@ function TerminalCellRuns(props: {
             paint={() => ({ background: span().selected ? terminalSelectionBg() : span().image ? accent().brandSoft : span().bg })}>
             <Box style={() => ({ position: "absolute", top: 0, left: 0,
               width: span().cells * terminalCellWidth() + size * terminalGridLayout.textSlack })}>
-              <Text font={bold ? { ...font, weight: terminalGridLayout.boldWeight } : font}
+              <Text font={bold ? boldFont : font}
                 paint={() => ({
                   color: span().image || (span().link && link) ? accent().brandText : span().fg,
                   underline: !span().image && (span().underline || (span().link && !!link)),
@@ -132,7 +158,8 @@ function TerminalPane(props: {
   multiPane: () => boolean;
   resizePty?: () => boolean;
 }): Element {
-  const snapshot = () => screensMapState.value[String(props.sessionId())];
+  const screenSignal = terminalScreenSignal(props.sessionId());
+  const snapshot = () => screenSignal.value;
   // The host only streams on-screen panes: keep the last frame so a pane sliding out of (or back
   // into) view during fullscreen or a workspace switch shows its content, not an empty grid.
   let lastScreen: ScreenView = emptyScreen;
@@ -451,14 +478,6 @@ function TerminalPane(props: {
                 {() => <Text lines={1} font={{ family: fontFamilies.mono, size: terminalFontSize.value,
                   lineHeight: terminalGridLayout.lineHeight }}>{() => row().plain}</Text>}
               </Show>
-              <Show when={() => props.focused() && sessionMeta()?.alive === true &&
-                screen().cursorVisible && screen().cursorRow === row().idx}
-                style={{ position: "absolute", left: 0, top: 0 }}>
-                {() => <Box style={() => ({
-                  position: "absolute", left: screen().cursorCol * terminalCellWidth(),
-                  top: terminalFontSize.value * terminalGridLayout.caretInset, width: spacing.unit / 2, height: terminalFontSize.value,
-                })} paint={() => ({ background: palette().textPrimary })} />}
-              </Show>
               {hasLinks && <Popover open={hovered} anchor={() => pointed.value?.anchor ?? rowId} side="top" align="start" layer={codePreviewLayout.layer}>
                 <Dynamic value={() => (imageLink() ? "image" : codeLink() ? "code" : urlLink() ? "url" : "")}>
                   {(kind) =>
@@ -494,6 +513,16 @@ function TerminalPane(props: {
           );
         }}
       </For>
+      <Show when={() => props.focused() && sessionMeta()?.alive === true && screen().cursorVisible}
+        style={{ position: "absolute", left: 0, top: 0 }}>
+        {() => <Box style={() => ({
+          position: "absolute",
+          left: terminalGridLayout.left + screen().cursorCol * terminalCellWidth(),
+          top: terminalGridLayout.top + screen().cursorRow * terminalCellHeight() + terminalFontSize.value * terminalGridLayout.caretInset,
+          width: spacing.unit / 2,
+          height: terminalFontSize.value,
+        })} paint={() => ({ background: palette().textPrimary })} />}
+      </Show>
       <TerminalImages images={() => screen().images ?? []} />
 
       {/* Reading the history: how far back, and the way back to the live output (typing works too). */}

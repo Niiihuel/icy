@@ -458,6 +458,23 @@ pub fn tray_icon() -> Option<icy_core::platform::TrayIcon> {
     })
 }
 
+pub fn notification_icon() -> Option<icy_core::platform::NotificationIcon> {
+    let side = 64_u32;
+    let mut pixmap = tiny_skia::Pixmap::new(side, side)?;
+    if !render_svg_centered(ICY_ICON.as_bytes(), &mut pixmap, 0.0, side as f32) {
+        return None;
+    }
+    let png = pixmap.encode_png().ok()?;
+    let mut rgba = pixmap.take();
+    unpremultiply_rgba(&mut rgba);
+    Some(icy_core::platform::NotificationIcon {
+        width: side,
+        height: side,
+        rgba,
+        png,
+    })
+}
+
 fn cli_svg_bytes(id: &str) -> &'static [u8] {
     match id {
         "claude" => SVG_CLAUDE,
@@ -884,6 +901,14 @@ mod tests {
             assert!(rgba[ice + 2] > 0xa0);
             assert_eq!(rgba[ice + 3], 0xff);
         }
+    }
+
+    #[test]
+    fn notification_icon_produces_64px_rgba_and_valid_png() {
+        let icon = super::notification_icon().expect("icy notification icon");
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert!(icon.png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]

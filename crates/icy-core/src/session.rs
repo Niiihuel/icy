@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use crate::agent_status::AgentStatus;
@@ -36,6 +36,8 @@ pub struct Session {
     splitter: Arc<Mutex<ApcSplitter>>,
     pty: PtyHandle,
     alive: Arc<AtomicBool>,
+    /// Monotonic visual revision used to avoid copying unchanged screens through IPC.
+    revision: Arc<AtomicU64>,
 }
 
 impl Session {
@@ -114,7 +116,10 @@ impl Session {
         let graphics_feed = Arc::clone(&graphics);
         let splitter_feed = Arc::clone(&splitter);
         let notify_out = Arc::clone(&on_update);
+        let revision = Arc::new(AtomicU64::new(0));
+        let revision_out = Arc::clone(&revision);
         let alive_exit = Arc::clone(&alive);
+        let revision_exit = Arc::clone(&revision);
         let notify_exit = Arc::clone(&on_update);
 
         let pty = PtyHandle::spawn(
@@ -132,10 +137,12 @@ impl Session {
                     let _ = writer.write_all(&reply);
                     let _ = writer.flush();
                 }
+                revision_out.fetch_add(1, Ordering::AcqRel);
                 notify_out();
             },
             move || {
                 alive_exit.store(false, Ordering::Release);
+                revision_exit.fetch_add(1, Ordering::AcqRel);
                 notify_exit();
             },
         )?;
@@ -151,7 +158,16 @@ impl Session {
             splitter,
             pty,
             alive,
+            revision,
         })
+    }
+
+    fn mark_changed(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
@@ -172,6 +188,9 @@ impl Session {
             })
             .unwrap_or(false);
         self.pty.write(bytes)?;
+        if moved {
+            self.mark_changed();
+        }
         Ok(moved)
     }
 
@@ -203,14 +222,17 @@ impl Session {
 
     pub fn start_selection(&self, kind: SelectKind, at: CellPoint) {
         self.vt.lock().unwrap().start_selection(kind, at);
+        self.mark_changed();
     }
 
     pub fn extend_selection(&self, to: CellPoint) {
         self.vt.lock().unwrap().extend_selection(to);
+        self.mark_changed();
     }
 
     pub fn clear_selection(&self) {
         self.vt.lock().unwrap().clear_selection();
+        self.mark_changed();
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -225,7 +247,14 @@ impl Session {
             let mut vt = self.vt.lock().unwrap();
             match wheel_input(vt.wheel_modes(), lines, col, row) {
                 Some(bytes) => bytes,
-                None => return Ok(vt.scroll_display(lines)),
+                None => {
+                    let moved = vt.scroll_display(lines);
+                    drop(vt);
+                    if moved {
+                        self.mark_changed();
+                    }
+                    return Ok(moved);
+                }
             }
         };
         self.pty.write(&input)?;
@@ -233,10 +262,15 @@ impl Session {
     }
 
     pub fn scroll_to_bottom(&self) -> bool {
-        self.vt
+        let moved = self
+            .vt
             .lock()
             .map(|mut vt| vt.scroll_to_bottom())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if moved {
+            self.mark_changed();
+        }
+        moved
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<bool> {
@@ -247,6 +281,8 @@ impl Session {
         }
         self.pty.resize(size.0, size.1)?;
         vt.resize(size.0, size.1);
+        drop(vt);
+        self.mark_changed();
         Ok(true)
     }
 
@@ -259,7 +295,12 @@ impl Session {
         now: std::time::Instant,
     ) -> (bool, Option<std::time::Instant>) {
         let mut vt = self.vt.lock().unwrap();
-        (vt.flush_sync_due(now), vt.sync_deadline())
+        let result = (vt.flush_sync_due(now), vt.sync_deadline());
+        drop(vt);
+        if result.0 {
+            self.mark_changed();
+        }
+        result
     }
 
     pub fn with_cli_hint(mut self, cli: String) -> Self {
@@ -270,6 +311,7 @@ impl Session {
     /// Feeds bytes directly into the VT state without writing to the PTY (used for offline previews).
     pub fn feed_local(&self, bytes: &[u8]) {
         let _ = feed_with_graphics(&self.vt, &self.graphics, &self.splitter, bytes);
+        self.mark_changed();
     }
 
     /// Inline images on screen (kitty graphics protocol), in screen cells.
@@ -310,7 +352,7 @@ impl Session {
     pub fn info(&self) -> SessionInfo {
         let title = self.title();
         let alive = self.is_alive();
-        let foreground = self.pty.foreground_cmdline();
+        let foreground = alive.then(|| self.pty.foreground_cmdline()).flatten();
         let mut vt = self.vt.lock().unwrap();
         // A known foreground process is authoritative (a shell is "terminal" even if its title
         // mentions an agent, e.g. a path); titles are only a fallback where it can't be read.

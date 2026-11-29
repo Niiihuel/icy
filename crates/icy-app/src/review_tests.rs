@@ -4390,6 +4390,20 @@ fn terminal_row_cache_reuses_stable_lines_and_refreshes_wrapped_file_links() {
     assert!(rows[3].plain.ends_with('2'));
 }
 
+#[test]
+fn terminal_row_cache_reuses_resolved_links() {
+    use icy_core::vt::{AlacrittyVt, VtEngine};
+    let mut vt = AlacrittyVt::new(80, 4);
+    vt.feed(b"https://example.com/docs");
+    let source = vt.snapshot().rows;
+    let cache = TerminalRowCache {
+        source: source.clone(),
+        rendered: terminal_rows_payload(&source, Path::new("."), &TerminalRowCache::default()),
+    };
+    let rows = terminal_rows_payload(&source, Path::new("."), &cache);
+    assert!(Arc::ptr_eq(&rows[0], &cache.rendered[0]));
+}
+
 /// Drag-selecting inside a paint-offset pane on a word-wrapped line hits the exact characters.
 #[test]
 fn source_editor_wrapped_and_offset_selection_hits_exact_columns() {
@@ -5099,4 +5113,129 @@ fn overview_filter_moves_the_selection_and_alt_digits_open_a_workspace() {
     );
     assert!(requests.contains(&json!({"type": "overview", "on": false})));
     assert!(text_top(&labelled, "No windows match").is_none());
+}
+
+/// Updating a terminal row whose plain spans were added after initial mount (e.g. OpenCode's
+/// shimmering `/update` line) must not trigger a `<For>` reactive loop and freeze the JS thread.
+#[test]
+fn terminal_span_updates_after_dynamic_mount_do_not_loop_in_for() {
+    use icy_core::vt::VtEngine;
+
+    let mut vt = icy_core::vt::AlacrittyVt::new(75, 10);
+    let mut cache = TerminalRowCache::default();
+    let mut tiling = Workspaces::empty(TilingMode::Niri);
+    tiling.open_pane(1, false);
+    let (req_tx, req_rx) = std::sync::mpsc::channel::<Value>();
+    let mut host = Host::with_request_handler(
+        format!("{APP}\nmount(IcyApp);"),
+        "{}".into(),
+        TextEngine::default(),
+        move |req| {
+            if let Ok(v) = serde_json::from_str::<Value>(&req) {
+                let _ = req_tx.send(v);
+            }
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    install_images_on_host(&mut host, 1.0);
+    host.push(
+        json!({
+            "view": "sessions",
+            "data": {
+                "activeId": 1,
+                "items": [{
+                    "id": 1,
+                    "title": "OpenCode",
+                    "cwd": "/tmp",
+                    "cli": "opencode",
+                    "alive": true,
+                    "status": "idle"
+                }]
+            }
+        })
+        .to_string(),
+    );
+    host.push(json!({"view": "tiling", "data": tiling.snapshot()}).to_string());
+    let _ = frame(&mut host);
+
+    // Frame 1: initial mount with an empty row (so later spans mount inside `<For>`'s effect).
+    // Frame 2: OpenCode draws `/update to install v2.4.2` with per-character gradient colors,
+    //   mounting plain spans at slots 7..9 during an update.
+    // Frame 3: the shimmer sweeps right, keeping slots 8..9 while changing link splits and colors.
+    // Frame 4: another sweep step confirming the JS thread stayed responsive.
+    let frames: &[&[u8]] = &[
+        b"",
+        concat!(
+            "\x1b[2;1H",
+            "                         ",
+            "\x1b[38;2;250;180;100m/u",
+            "\x1b[38;2;248;170;95mp",
+            "\x1b[38;2;232;150;80md",
+            "\x1b[38;2;196;120;65ma",
+            "\x1b[38;2;144;90;50mt",
+            "\x1b[38;2;89;60;35me",
+            "\x1b[38;2;26;26;26m ",
+            "\x1b[38;2;14;14;14mt",
+            "\x1b[38;2;10;10;10mo install v2.4.2",
+        )
+        .as_bytes(),
+        concat!(
+            "\x1b[2;1H",
+            "                         ",
+            "\x1b[38;2;250;180;100m/updat",
+            "\x1b[38;2;249;175;98me",
+            "\x1b[38;2;121;110;90m ",
+            "\x1b[38;2;104;95;80mt",
+            "\x1b[38;2;80;75;65mo",
+            "\x1b[38;2;52;50;45m ",
+            "\x1b[38;2;29;29;29mi",
+            "\x1b[38;2;15;15;15mn",
+            "\x1b[38;2;10;10;10mstall v2.4.2",
+        )
+        .as_bytes(),
+        concat!(
+            "\x1b[2;1H",
+            "                         ",
+            "\x1b[38;2;250;180;100m/update",
+            "\x1b[38;2;240;170;90m ",
+            "\x1b[38;2;220;150;80mt",
+            "\x1b[38;2;180;120;65mo",
+            "\x1b[38;2;140;90;50m ",
+            "\x1b[38;2;100;70;40mi",
+            "\x1b[38;2;60;45;30mn",
+            "\x1b[38;2;30;25;20ms",
+            "\x1b[38;2;10;10;10mtall v2.4.2",
+        )
+        .as_bytes(),
+    ];
+
+    let mut sent_screens: Option<TerminalScreens> = None;
+    for (i, bytes) in frames.iter().enumerate() {
+        let seq = (i + 1) as u64;
+        vt.feed(bytes);
+        let snap = TerminalSnapshot {
+            id: 1,
+            cwd: PathBuf::from("/tmp"),
+            revision: seq,
+            screen: vt.snapshot(),
+            placements: Vec::new(),
+        };
+        let screens = TerminalScreens {
+            visible: BTreeMap::from([(1, snap.into_payload(&mut cache))]),
+            context_id: Some(1),
+            context_screen: None,
+        };
+        let update = screens.update_since(sent_screens.as_ref(), seq);
+        host.push(json!({"view": "terminalFrame", "data": update}).to_string());
+        let (_, settled) = settle(&mut host);
+        assert!(settled, "JS host hung while applying terminal frame {seq}");
+        assert!(host.dev_error().is_none(), "{:?}", host.dev_error());
+        let acked = req_rx
+            .try_iter()
+            .any(|v| v["type"] == "terminalFrameReceived" && v["sequence"] == seq);
+        assert!(acked, "terminalFrameReceived was not sent for frame {seq}");
+        sent_screens = Some(screens);
+    }
 }

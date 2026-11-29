@@ -24,13 +24,15 @@ use ::windows::{
     core::{HSTRING, Interface, h, w},
 };
 
-use super::DesktopNotification;
+use super::{DesktopNotification, NotificationIcon};
 
 const APP_ID: &str = "Niiihuel.icy";
 
 #[derive(Default)]
 pub(super) struct Notifier {
     registered: bool,
+    icon: Option<NotificationIcon>,
+    icon_uri: Option<String>,
 }
 
 struct Apartment;
@@ -50,6 +52,24 @@ impl Drop for Apartment {
 }
 
 impl Notifier {
+    pub(super) fn with_icon(icon: Option<NotificationIcon>) -> Self {
+        Self {
+            registered: false,
+            icon,
+            icon_uri: None,
+        }
+    }
+
+    fn ensure_icon_uri(&mut self) -> Option<&str> {
+        if self.icon_uri.is_none()
+            && let Some(icon) = &self.icon
+            && !icon.png.is_empty()
+        {
+            self.icon_uri = write_icon_png(&icon.png);
+        }
+        self.icon_uri.as_deref()
+    }
+
     pub(super) fn show(
         &mut self,
         notice: &DesktopNotification,
@@ -62,6 +82,14 @@ impl Notifier {
         }
         let xml = XmlDocument::new()?;
         xml.LoadXml(h!("<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual></toast>"))?;
+        if let Some(uri) = self.ensure_icon_uri()
+            && let Ok(binding) = xml.GetElementsByTagName(h!("binding"))?.Item(0)
+        {
+            let image = xml.CreateElement(h!("image"))?;
+            image.SetAttribute(h!("placement"), h!("appLogoOverride"))?;
+            image.SetAttribute(h!("src"), &HSTRING::from(uri))?;
+            binding.AppendChild(&image)?;
+        }
         let fields = xml.GetElementsByTagName(h!("text"))?;
         for (index, line) in [&notice.title, &notice.body].into_iter().enumerate() {
             fields
@@ -75,6 +103,22 @@ impl Notifier {
         notifier.Show(&ToastNotification::CreateToastNotification(&xml)?)?;
         Ok(())
     }
+}
+
+fn write_icon_png(png: &[u8]) -> Option<String> {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|root| root.join("icy"))
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("notification-icon.png");
+    let up_to_date = std::fs::read(&path).is_ok_and(|existing| existing == png);
+    if !up_to_date {
+        std::fs::write(&path, png).ok()?;
+    }
+    let text = path.to_string_lossy();
+    let trimmed = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    Some(format!("file:///{}", trimmed.replace('\\', "/")))
 }
 
 /// A portable Win32 binary also needs a Start Menu link with its app ID for Windows to route toasts.

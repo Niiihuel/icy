@@ -366,7 +366,16 @@ function sameRow(a: TerminalRow, b: TerminalRow): boolean {
   if (a.idx !== b.idx || a.plain !== b.plain || a.spans.length !== b.spans.length
     || a.links.length !== b.links.length) return false;
   for (let i = 0; i < a.spans.length; i++) if (!sameSpan(a.spans[i], b.spans[i])) return false;
-  return a.links.length === 0 || JSON.stringify(a.links) === JSON.stringify(b.links);
+  for (let i = 0; i < a.links.length; i++) {
+    const left = a.links[i];
+    const right = b.links[i];
+    if (left.kind !== right.kind || left.target !== right.target || left.line !== right.line
+      || left.col !== right.col || left.oldLine !== right.oldLine || left.resolved !== right.resolved
+      || left.image !== right.image) return false;
+    if (left.edit !== right.edit
+      && JSON.stringify(left.edit ?? null) !== JSON.stringify(right.edit ?? null)) return false;
+  }
+  return true;
 }
 
 // The host sends `null` for rows unchanged since the last received frame.
@@ -402,6 +411,38 @@ const workspaceReady = signal(false);
 const workspacePath = signal("");
 
 const screensMapState = signal<Record<string, ScreenView>>({});
+// Each terminal subscribes to its own screen. Updating one PTY must not invalidate every grid.
+const terminalScreenSignals = new Map<string, Signal<ScreenView | undefined>>();
+
+function terminalScreenSignal(id: number | string): Signal<ScreenView | undefined> {
+  const key = String(id);
+  let state = terminalScreenSignals.get(key);
+  if (!state) {
+    state = signal(screensMapState.value[key]);
+    terminalScreenSignals.set(key, state);
+  }
+  return state;
+}
+
+function receiveTerminalScreens(screens: Record<string, ScreenView>): Record<string, ScreenView> {
+  const previous = screensMapState.value;
+  const next = mergeScreens(previous, screens ?? {});
+  if (next !== previous) {
+    for (const key of Object.keys(next)) {
+      if (next[key] !== previous[key]) terminalScreenSignal(key).value = next[key];
+    }
+    for (const key of Object.keys(previous)) {
+      if (!(key in next)) {
+        const state = terminalScreenSignals.get(key);
+        if (state) state.value = undefined;
+        const stillExists = sessionsState.value.items.some((s) => String(s.id) === key);
+        if (!stillExists) terminalScreenSignals.delete(key);
+      }
+    }
+    screensMapState.value = next;
+  }
+  return next;
+}
 
 interface ProjectTree {
   directories: Map<string, Signal<FileEntryView[] | undefined>>;
@@ -1320,14 +1361,15 @@ function SegmentedControl<T extends string | number>(props: {
   const layout = quietControlLayout;
   const fixed = props.width !== undefined;
   const width = fixed ? ((props.width as number) - layout.inset * 2) / props.choices.length : undefined;
-  const height = layout.height - layout.inset * 2;
+  const trackHeight = () => densityValue(layout.height, 24);
+  const segmentHeight = () => trackHeight() - layout.inset * 2;
   return (
-    <Row style={{ width: props.width, height: layout.height, padding: [layout.inset, layout.inset, layout.inset, layout.inset],
-      gap: fixed ? 0 : layout.inset, align: "center", shrink: 0 }}
+    <Row style={() => ({ width: props.width, height: trackHeight(), padding: [layout.inset, layout.inset, layout.inset, layout.inset],
+      gap: fixed ? 0 : layout.inset, align: "center", shrink: 0 })}
       paint={() => ({ radius: radii.md, background: chromeTint(palette().appBg), edge: palette().border, edgeWidth: spacing.hairline })}>
       {fixed ? (
         <Box style={() => ({
-          position: "absolute", top: layout.inset, height, width,
+          position: "absolute", top: layout.inset, height: segmentHeight(), width,
           left: layout.inset + (width as number) * props.choices.findIndex((choice) => choice.id === props.value.value),
         })} paint={() => ({
           radius: radii.sm, background: chromeHighlight(true), transitions: [springTransition("left")],
@@ -1336,8 +1378,8 @@ function SegmentedControl<T extends string | number>(props: {
       {props.choices.map((choice) => {
         const selected = () => props.value.value === choice.id;
         return (
-          <Row style={{ width, height, padding: fixed ? 0 : [0, spacing.unit * 2.5, 0, spacing.unit * 2.5],
-            align: "center", justify: "center", gap: layout.gap, shrink: 0 }}
+          <Row style={() => ({ width, height: segmentHeight(), padding: fixed ? 0 : [0, spacing.unit * 2.5, 0, spacing.unit * 2.5],
+            align: "center", justify: "center", gap: layout.gap, shrink: 0 })}
             onPress={() => {
               if (selected()) return;
               props.value.value = choice.id;
@@ -1398,14 +1440,14 @@ function PrimaryButton(props: {
 }): Element {
   return (
     <Box
-      style={{
-        height: props.height ?? spacing.button,
+      style={() => ({
+        height: props.height ?? densityValue(spacing.button, 26),
         grow: props.grow,
         padding: [0, 12, 0, 12],
         align: "center",
         justify: "center",
         shrink: 0,
-      }}
+      })}
       disabled={props.disabled}
       onPress={props.onPress}
       paint={() => ({
@@ -1441,14 +1483,14 @@ function SecondaryButton(props: {
 }): Element {
   return (
     <Box
-      style={{
-        height: props.height ?? spacing.control,
+      style={() => ({
+        height: props.height ?? densityValue(spacing.control, 24),
         grow: props.grow,
         padding: [0, 10, 0, 10],
         align: "center",
         justify: "center",
         shrink: 0,
-      }}
+      })}
       disabled={props.disabled}
       onPress={props.onPress}
       paint={() => ({

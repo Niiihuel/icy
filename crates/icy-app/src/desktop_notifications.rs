@@ -67,10 +67,11 @@ impl Delivery {
     ) -> io::Result<()> {
         if self.sender.is_none() {
             let (sender, jobs) = mpsc::sync_channel::<Job>(32);
+            let icon = crate::icons::notification_icon();
             std::thread::Builder::new()
                 .name("icy-desktop-notifications".into())
                 .spawn(move || {
-                    let mut desktop = DesktopNotifier::default();
+                    let mut desktop = DesktopNotifier::with_icon(icon);
                     for job in jobs {
                         let result = desktop.show(&job.notice);
                         if let Some(reply) = job.reply {

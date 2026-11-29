@@ -16,6 +16,7 @@ interface SettingsPage {
   icon: string;
   label: string;
   group: string;
+  keywords: string;
 }
 
 const SETTINGS_PAGES: SettingsPage[] = [
@@ -24,30 +25,35 @@ const SETTINGS_PAGES: SettingsPage[] = [
     icon: "palette",
     label: "Appearance",
     group: "Workspace",
+    keywords: "transparency background themes tiling centered column width accent interface density compact comfortable terminal font size pixels",
   },
   {
     id: "tiling",
     icon: "columns",
     label: "Layout & Shortcuts",
     group: "Workspace",
+    keywords: "keyboard keybind shortcut record reset restore editor image viewer zoom close",
   },
   {
     id: "clis",
     icon: "terminal",
     label: "CLIs & Agents",
     group: "Integrations",
+    keywords: "agents pi opencode claude codex desktop notifications task completion approvals questions background test enabled launch",
   },
   {
     id: "github",
     icon: "git-branch",
     label: "GitHub & SSH",
     group: "Integrations",
+    keywords: "github ssh connection repository working tree local keys redetect",
   },
   {
     id: "updates",
     icon: "download",
     label: "Updates",
     group: "App",
+    keywords: "check automatic update download release restart install",
   },
 ];
 
@@ -67,7 +73,7 @@ function SettingsCard(props: {
   const layout = settingsLayout;
   const stackHeading = () => narrowSettings() && props.right !== undefined;
   return (
-    <Column style={{ gap: layout.inset, shrink: 0 }} paint={fadeUpMotion()}>
+    <Column style={() => ({ gap: densityValue(layout.inset, 6), shrink: 0 })} paint={fadeUpMotion()}>
       <Box style={() => ({
         direction: stackHeading() ? "column" : "row",
         align: stackHeading() ? "start" : "center",
@@ -92,7 +98,7 @@ function SettingsCard(props: {
         {props.right ?? null}
       </Box>
       <Column
-        style={{ padding: props.flush ? 0 : layout.inset, gap: props.flush ? 0 : layout.inset, clip: true }}
+        style={() => ({ padding: props.flush ? 0 : densityValue(layout.inset, 6), gap: props.flush ? 0 : densityValue(layout.inset, 6), clip: true })}
         paint={() => ({
           radius: radii.lg,
           background: chromeTint(palette().sidebarBg, glassChrome.surfaceAlpha),
@@ -121,7 +127,7 @@ function SettingsRowItem(props: {
     <Box
       style={() => ({
         direction: narrowSettings() ? "column" : "row",
-        padding: settingsLayout.rowPadding,
+        padding: settingsRowPadding(),
         align: narrowSettings() ? "start" : "center",
         justify: "between",
         gap: narrowSettings() ? settingsLayout.inset : settingsLayout.fieldGap,
@@ -207,7 +213,7 @@ function SettingsNavItem(props: { page: SettingsPage }): Element {
   const active = () => settingsTab.value === props.page.id;
   return (
     <Row
-      style={{ height: 30, padding: [0, 8, 0, 8], align: "center", gap: 8, shrink: 0 }}
+      style={() => ({ height: densityValue(30, 26), padding: [0, 8, 0, 8], align: "center", gap: 8, shrink: 0 })}
       onPress={() => {
         if (settingsTab.value !== props.page.id && keybindRecording.value) stopKeybindRecording();
         settingsTab.value = props.page.id;
@@ -239,9 +245,10 @@ function SettingsNavItem(props: { page: SettingsPage }): Element {
 function SettingsSidebar(): Element {
   const query = signal("");
   const visible = (group: string) => () =>
-    SETTINGS_PAGES.filter(
-      (p) => p.group === group && p.label.toLowerCase().includes(query.value.trim().toLowerCase())
-    );
+    SETTINGS_PAGES.filter((p) => {
+      const needle = query.value.trim().toLowerCase();
+      return p.group === group && `${p.label} ${p.keywords}`.toLowerCase().includes(needle);
+    });
   const groups = ["Workspace", "Integrations", "App"];
   return (
     <Column
@@ -357,13 +364,19 @@ function SettingsShell(): Element {
 // niri's layout options: how the strip scrolls to the focused column and how wide new ones open.
 function TilingSettings(): Element {
   const layout = () => configState.value.layout;
+  const mode = signal(configState.value.tilingMode);
   const center = signal(layout().centerFocusedColumn);
   const width = signal(layout().defaultColumnWidth);
   effect(() => {
+    mode.value = configState.value.tilingMode;
     center.value = layout().centerFocusedColumn;
     width.value = layout().defaultColumnWidth;
   });
   const save = (change: Partial<TilingLayoutOptions>) => updateConfig({ layout: { ...layout(), ...change } });
+  const modes = [
+    { id: "niri", label: "Niri" },
+    { id: "hyprland", label: "Hyprland" },
+  ] as const;
   const centers = [
     { id: "never", label: "Never" },
     { id: "on-overflow", label: "On overflow" },
@@ -376,10 +389,13 @@ function TilingSettings(): Element {
     { id: 1, label: "Full" },
   ] as const;
   return (
-    <SettingsCard flush title="Tiling" description="niri's scrollable layout: how the strip follows focus.">
+    <SettingsCard flush title="Tiling" description="Choose the compositor and how Niri's strip follows focus.">
+      <SettingsRowItem divider={false} title="Layout mode"
+        subtitle="Scrollable columns like Niri, or shared-width columns like Hyprland."
+        control={<SegmentedControl value={mode} choices={modes}
+          onSelect={(next) => setTilingMode(next)} />} />
       <SettingsRowItem title="Center focused column"
         subtitle="Never scrolls the least; on overflow centers when two columns don't fit together."
-        divider={false}
         control={<SegmentedControl value={center} choices={centers}
           onSelect={(centerFocusedColumn) => save({ centerFocusedColumn })} />} />
       <SettingsRowItem title="New column width" subtitle="niri default-column-width."
@@ -415,7 +431,7 @@ function AppearanceSettings(): Element {
   };
 
   return (
-    <Column style={{ gap: layout.sectionGap }}>
+    <Column style={() => ({ gap: densityValue(layout.sectionGap, 16) })}>
       <SettingsCard flush title="Window">
         <SettingsRowItem divider={false} title="Background transparency"
           subtitle={() => windowTransparencySupported.value
@@ -458,7 +474,7 @@ function AppearanceSettings(): Element {
           {(theme) => {
             const selected = () => activeThemeId.value === theme().id;
             return (
-              <Row style={{ padding: layout.rowPadding, gap: layout.inset, align: "center" }}
+              <Row style={() => ({ padding: settingsRowPadding(), gap: layout.inset, align: "center" })}
                 onPress={() => {
                   const mode = theme().mode === "light" ? "light" : "dark";
                   activeThemeId.value = theme().id;
@@ -526,10 +542,12 @@ function AppearanceSettings(): Element {
         } />
         <SettingsRowItem title="Terminal font size" subtitle={fontFamilies.mono} control={
           <Row style={{ align: "center", gap: spacing.unit }}>
-            <SecondaryButton label="−" height={spacing.control} onPress={() => setFontSize(-1)} />
+            <SecondaryButton label="−" height={spacing.control} accessibleLabel="Decrease terminal font size"
+              disabled={() => terminalFontSize.value <= 11} onPress={() => setFontSize(-1)} />
             <Text font={{ family: fontFamilies.mono, size: typeScale.label }}
               paint={() => ({ color: palette().textPrimary })}>{() => `${terminalFontSize.value} px`}</Text>
-            <SecondaryButton label="+" height={spacing.control} onPress={() => setFontSize(1)} />
+            <SecondaryButton label="+" height={spacing.control} accessibleLabel="Increase terminal font size"
+              disabled={() => terminalFontSize.value >= 18} onPress={() => setFontSize(1)} />
           </Row>
         } />
       </SettingsCard>
@@ -568,7 +586,7 @@ function SettingsView(): Element {
   return (
     <Column style={{ grow: 1, minHeight: 0, scroll: true }}>
       <Row style={{ justify: "center", padding: settingsLayout.pagePadding }}>
-        <Column style={{ grow: 1, minWidth: 0, maxWidth: settingsLayout.pageWidth, gap: settingsLayout.sectionGap }}>
+        <Column style={() => ({ grow: 1, minWidth: 0, maxWidth: settingsLayout.pageWidth, gap: densityValue(settingsLayout.sectionGap, 16) })}>
           <Text font={{ family: fontFamilies.sans, size: typeScale.displaySm, weight: fontWeights.medium }}
             paint={() => ({ color: palette().textPrimary })}>
             {() => currentSettingsPage().label}
@@ -579,7 +597,7 @@ function SettingsView(): Element {
 
             if (current === "clis") {
               return (
-                <Column style={{ gap: settingsLayout.sectionGap }}>
+                <Column style={() => ({ gap: densityValue(settingsLayout.sectionGap, 16) })}>
                   <AgentNotificationSettings />
                   <SettingsCard
                     flush
@@ -591,12 +609,12 @@ function SettingsView(): Element {
                     >
                       {(cli) => (
                         <Row
-                          style={{
-                            padding: settingsLayout.rowPadding,
+                          style={() => ({
+                            padding: settingsRowPadding(),
                             align: "center",
                             justify: "between",
                             gap: 10,
-                          }}
+                          })}
                           paint={() => ({
                             edge: palette().border,
                             edgeWidth: configState.value.clis[0]?.id === cli().id ? 0 : spacing.hairline,
@@ -663,12 +681,12 @@ function SettingsView(): Element {
                   }
                 >
                   <Row
-                    style={{
-                      padding: settingsLayout.rowPadding,
+                    style={() => ({
+                      padding: settingsRowPadding(),
                       align: "center",
                       justify: "between",
                       gap: 12,
-                    }}
+                    })}
                     paint={() => ({
                       background: gh().connected
                         ? palette().successBg
@@ -747,7 +765,7 @@ function SettingsView(): Element {
               );
               const groups = ["Sessions & tabs", "Windows", "Views", "Focus", "Move", "Workspaces", "Columns & sizing", "Editor"];
               return (
-                <Column style={{ gap: settingsLayout.sectionGap }}>
+                <Column style={() => ({ gap: densityValue(settingsLayout.sectionGap, 16) })}>
                   <Show when={() => keybindNotice.value.length > 0}
                     style={() => ({ shrink: 0, position: keybindNotice.value.length > 0 ? "relative" : "absolute" })}>
                     {() => (

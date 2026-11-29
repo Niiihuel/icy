@@ -50,6 +50,25 @@ impl StatusSignals {
         self.root = None;
         self.progress = None;
     }
+
+    /// A new shell prompt ends transient work, but completed and failed runs remain available
+    /// long enough for the window to deliver their notification (OSC 7501 lifetime rules).
+    fn shell_prompt(&mut self) {
+        if self.root.as_ref().is_some_and(|(status, _)| {
+            matches!(
+                status,
+                AgentStatus::Idle | AgentStatus::Working | AgentStatus::Blocked
+            )
+        }) {
+            self.root = None;
+        }
+        if self
+            .progress
+            .is_some_and(|status| matches!(status, AgentStatus::Working | AgentStatus::Blocked))
+        {
+            self.progress = None;
+        }
+    }
 }
 
 impl Perform for StatusSignals {
@@ -95,7 +114,7 @@ impl Perform for StatusSignals {
                     _ => None,
                 };
             }
-            [b"133", b"A" | b"D", ..] => self.clear(),
+            [b"133", b"A", ..] => self.shell_prompt(),
             _ => {}
         }
     }
@@ -226,12 +245,21 @@ pub(crate) fn fallback(
                 return progress;
             }
         }
-        "pi" if tail.iter().any(|line| {
-            line.trim_start().starts_with(braille)
-                && (line.contains("(esc to interrupt)") || line.contains("(escape to interrupt)"))
-        }) =>
-        {
-            return Working;
+        "pi" => {
+            // Older Pi versions do not implement OSC 7501. Its spinner and key hint may be
+            // rendered on separate rows, so do not require both signals in the same line.
+            if tail
+                .iter()
+                .any(|line| line.trim_start().starts_with(braille))
+                && tail.iter().any(|line| {
+                    line.contains("(esc to interrupt)") || line.contains("(escape to interrupt)")
+                })
+            {
+                return Working;
+            }
+            if let Some(progress) = progress {
+                return progress;
+            }
         }
         _ => {}
     }

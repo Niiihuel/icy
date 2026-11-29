@@ -91,6 +91,18 @@ fn terminal_server_keeps_working_without_a_window_and_reattaches() {
         .recv_timeout(Duration::from_secs(2))
         .expect("PTY updates wake the window");
 
+    let (revision, _, _) = terminal.frame_since(None).expect("initial frame");
+    assert!(
+        terminal.frame_since(Some(revision)).is_none(),
+        "unchanged terminals must not copy another full screen"
+    );
+    terminal.resize(81, 24).unwrap();
+    let (next_revision, screen, _) = terminal
+        .frame_since(Some(revision))
+        .expect("resize invalidates the cached frame");
+    assert!(next_revision > revision);
+    assert_eq!(screen.cols, 81);
+
     let mut layout = Workspaces::new(1, TilingMode::Niri);
     assert!(layout.focus_workspace_relative(1));
     layout.open_pane(2, false);

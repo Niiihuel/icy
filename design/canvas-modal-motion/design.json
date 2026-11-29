@@ -1,0 +1,28 @@
+{
+  "title": "Canvas and modal motion",
+  "brief": "Three interactive icy workspace boards exploring a shared selector, options and confirmation surface; CSS motion is illustrative, not production physics or editor caret behavior.",
+  "feature": "odd/tasks/canvas-modal-motion.md",
+  "artboards": [
+    {
+      "file": "01-canvas-first.html",
+      "title": "Canvas First",
+      "tradeoff": "An expansive map makes relationships legible; working context recedes while the selector is open.",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "file": "02-dense-dock.html",
+      "title": "Dense Dock",
+      "tradeoff": "The inspector exposes workspace and tool context at a glance; the dock reduces map area.",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "file": "03-review-focus.html",
+      "title": "Review Focus",
+      "tradeoff": "A reading-order stack and structured results support review; spatial overview is less immediate.",
+      "width": 1280,
+      "height": 800
+    }
+  ]
+}

@@ -1,6 +1,7 @@
-//! Native browser tiles: CEF in windowless (off-screen) mode. Each page is painted into an RGBA
-//! buffer that is pushed as the image `browser:{id}`, so a browser tile is an `<Image>` in TSX.
-//! Everything here runs on the main thread, where winit and CEF's UI thread are the same.
+//! Native browser tiles: CEF in windowless (off-screen) mode. Each page is a dynamic BGRA image
+//! `browser:{id}` that CEF's dirty rectangles are written into in place, so a browser tile is an
+//! `<Image>` in TSX and the GPU samples BGRA directly. Everything here runs on the main thread,
+//! where winit and CEF's UI thread are the same.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use cef::*;
 use icy_core::browser::address_url;
+use jsnir::PixelFormat;
 use jsnir::host::Host;
 use serde::Serialize;
 use serde_json::Value;
@@ -251,13 +253,15 @@ enum Engine {
     Failed(String),
 }
 
-/// Last painted frame of one browser, shared with its CEF handlers.
+/// What a browser's CEF handlers keep between paints.
 #[derive(Default)]
 struct Pixels {
-    view: Vec<u8>,
-    view_size: [u32; 2],
+    /// Size of the dynamic image `browser:{id}` as last created (zero before the first paint).
+    image: [u32; 2],
     /// Popup (a `<select>` list, say) rectangle in logical pixels, as CEF reports it.
     popup_rect: Option<[i32; 4]>,
+    /// The popup's latest BGRA paint. It is blended over every main-view update while open,
+    /// because CEF paints the popup separately from the page.
     popup: Option<(Vec<u8>, [u32; 2])>,
 }
 
@@ -272,8 +276,10 @@ struct ViewInner {
     scale: Rc<Cell<f32>>,
     state: RefCell<BrowserState>,
     pixels: RefCell<Pixels>,
-    frame_dirty: Cell<bool>,
-    any_frame_dirty: Rc<Cell<bool>>,
+    /// The dynamic image the TSX `<Image>` draws, `browser:{id}`.
+    image: String,
+    /// Set when the view is closed: CEF may still paint it, but its image is already removed.
+    closed: Cell<bool>,
     pusher: Pusher,
     open_count: Rc<Cell<usize>>,
     /// The pane has the app's focus. CEF drops `set_focus` before its OSR view exists, so the
@@ -288,39 +294,121 @@ impl ViewInner {
         self.pusher.push(json.to_string());
     }
 
-    /// Marks this view as having fresh pixels ready to be uploaded once on the next redraw.
-    fn mark_dirty(&self) {
-        self.frame_dirty.set(true);
-        self.any_frame_dirty.set(true);
+    /// Writes the changed part of CEF's BGRA `buffer` (`size` pixels, rows tightly packed) into the
+    /// image. The image is cropped to the target size (see `frame_size`): rectangles are clipped
+    /// to it, so a 1-2 px overhang is simply not sent.
+    fn paint(&self, buffer: &[u8], size: [u32; 2], dirty_rects: &[Rect]) {
+        if self.closed.get() {
+            return;
+        }
+        let [w, h] = frame_size(size, self.target_phys.get());
+        let full = [0, 0, w, h];
+        let mut pixels = self.pixels.borrow_mut();
+        let rects: Vec<[u32; 4]> = if pixels.image != [w, h] {
+            pixels.image = [w, h];
+            self.pusher
+                .create_dynamic_image(self.image.clone(), [w, h], PixelFormat::Bgra8);
+            vec![full]
+        } else if dirty_rects.is_empty() {
+            vec![full]
+        } else {
+            dirty_rects
+                .iter()
+                .filter_map(|r| clip_rect([r.x, r.y, r.width, r.height], [w, h]))
+                .collect()
+        };
+        let stride = size[0] as usize * 4;
+        for rect in rects {
+            let mut pixels_out = bgra_rect(buffer, stride, rect);
+            overlay_popup(&pixels, rect, &mut pixels_out);
+            self.pusher
+                .update_dynamic_image(self.image.clone(), rect, pixels_out);
+        }
     }
 
-    /// Produces the final coalesced RGBA buffer (cropped to `target_phys` for 1:1 display snap,
-    /// with any active popup blended on top).
-    fn compose_frame(&self) -> Option<(Vec<u8>, [u32; 2])> {
-        let pixels = self.pixels.borrow();
-        let [vw, vh] = pixels.view_size;
-        if vw == 0 || vh == 0 {
-            return None;
+    /// Stores a popup's paint and draws it over the image at its rectangle.
+    fn paint_popup(&self, buffer: &[u8], size: [u32; 2]) {
+        if self.closed.get() {
+            return;
         }
-        // When fractional DPI (`ceil`) makes CEF's buffer 1-2px larger than the target physical
-        // rect, crop to exact `target_phys` so `jsnir-gpu` renders 1:1 without bilinear blur.
-        let [ow, oh] = match self.target_phys.get() {
-            Some([tw, th])
-                if tw > 0 && th > 0 && tw <= vw && th <= vh && vw - tw <= 2 && vh - th <= 2 =>
-            {
-                [tw, th]
-            }
-            _ => [vw, vh],
+        let mut pixels = self.pixels.borrow_mut();
+        pixels.popup = Some((buffer.to_vec(), size));
+        let Some(rect) = pixels.popup_rect.and_then(|r| clip_rect(r, pixels.image)) else {
+            return;
         };
-        let mut rgba = if [ow, oh] == [vw, vh] {
-            pixels.view.clone()
-        } else {
-            crop_rgba(&pixels.view, [vw, vh], [ow, oh])
-        };
-        if let (Some(rect), Some((popup, popup_size))) = (pixels.popup_rect, &pixels.popup) {
-            blend_popup(&mut rgba, [ow, oh], rect, popup, *popup_size);
+        let mut packet = vec![0u8; rect[2] as usize * rect[3] as usize * 4];
+        overlay_popup(&pixels, rect, &mut packet);
+        self.pusher
+            .update_dynamic_image(self.image.clone(), rect, packet);
+    }
+}
+
+/// The image size a paint is drawn at: CEF's buffer, or the exact target physical size when
+/// fractional DPI (`ceil`) made the buffer 1-2 px larger, so `jsnir-gpu` renders 1:1 without
+/// bilinear blur.
+fn frame_size(buffer: [u32; 2], target_phys: Option<[u32; 2]>) -> [u32; 2] {
+    let [vw, vh] = buffer;
+    match target_phys {
+        Some([tw, th])
+            if tw > 0 && th > 0 && tw <= vw && th <= vh && vw - tw <= 2 && vh - th <= 2 =>
+        {
+            [tw, th]
         }
-        Some((rgba, [ow, oh]))
+        _ => buffer,
+    }
+}
+
+/// Clips `[x, y, w, h]` to an image of `bounds` pixels; `None` when nothing is left.
+fn clip_rect([x, y, w, h]: [i32; 4], [bw, bh]: [u32; 2]) -> Option<[u32; 4]> {
+    let x0 = x.clamp(0, bw as i32);
+    let y0 = y.clamp(0, bh as i32);
+    let x1 = x.saturating_add(w).clamp(0, bw as i32);
+    let y1 = y.saturating_add(h).clamp(0, bh as i32);
+    (x0 < x1 && y0 < y1).then(|| [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+/// Copies the `rect` (`[x, y, w, h]`) of a BGRA buffer whose rows are `stride` bytes apart into
+/// tightly packed rows, the layout `Host::update_dynamic_image` takes.
+fn bgra_rect(src: &[u8], stride: usize, [x, y, w, h]: [u32; 4]) -> Vec<u8> {
+    let (x, row) = (x as usize * 4, w as usize * 4);
+    let mut out = Vec::with_capacity(row * h as usize);
+    for y in y as usize..(y + h) as usize {
+        let start = y * stride + x;
+        out.extend_from_slice(&src[start..start + row]);
+    }
+    out
+}
+
+/// Copies the part of `src` (BGRA, `src_size` pixels, placed at `src_at`) that lies inside `rect`
+/// over `packet`, the tightly packed pixels of `rect`.
+fn overlay_bgra(
+    packet: &mut [u8],
+    rect: [u32; 4],
+    src: &[u8],
+    src_size: [u32; 2],
+    src_at: [i32; 2],
+) {
+    let [rx, ry, rw, rh] = rect.map(i64::from);
+    let [sx, sy] = src_at.map(i64::from);
+    let [sw, sh] = src_size.map(i64::from);
+    let (x0, x1) = (rx.max(sx), (rx + rw).min(sx + sw));
+    let (y0, y1) = (ry.max(sy), (ry + rh).min(sy + sh));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let len = ((x1 - x0) * 4) as usize;
+    for y in y0..y1 {
+        let dst = (((y - ry) * rw + (x0 - rx)) * 4) as usize;
+        let from = (((y - sy) * sw + (x0 - sx)) * 4) as usize;
+        packet[dst..dst + len].copy_from_slice(&src[from..from + len]);
+    }
+}
+
+/// Keeps an open popup on top of `packet` (the pixels of `rect`), since CEF's page paints never
+/// include it.
+fn overlay_popup(pixels: &Pixels, rect: [u32; 4], packet: &mut [u8]) {
+    if let (Some([x, y, _, _]), Some((popup, popup_size))) = (pixels.popup_rect, &pixels.popup) {
+        overlay_bgra(packet, rect, popup, *popup_size, [x, y]);
     }
 }
 
@@ -348,112 +436,6 @@ fn apply_page_zoom(host: &BrowserHost, scale: f32) {
     }
 }
 
-fn crop_rgba(src: &[u8], src_size: [u32; 2], dst_size: [u32; 2]) -> Vec<u8> {
-    let [sw, _] = src_size.map(|s| s as usize);
-    let [dw, dh] = dst_size.map(|s| s as usize);
-    let mut out = vec![0u8; dw * dh * 4];
-    for row in 0..dh {
-        let src_start = row * sw * 4;
-        let dst_start = row * dw * 4;
-        out[dst_start..dst_start + dw * 4].copy_from_slice(&src[src_start..src_start + dw * 4]);
-    }
-    out
-}
-
-/// Copies a popup over the view at its rectangle (view pixels), clipped to the view.
-fn blend_popup(
-    view: &mut [u8],
-    view_size: [u32; 2],
-    rect: [i32; 4],
-    popup: &[u8],
-    popup_size: [u32; 2],
-) {
-    let [vw, vh] = view_size.map(i64::from);
-    let [pw, ph] = popup_size.map(i64::from);
-    let [ox, oy] = [rect[0], rect[1]].map(i64::from);
-    let cols = (0.max(-ox))..pw.min(vw - ox).max(0);
-    if cols.is_empty() {
-        return;
-    }
-    for row in 0..ph {
-        let y = oy + row;
-        if !(0..vh).contains(&y) {
-            continue;
-        }
-        let src = ((row * pw + cols.start) * 4) as usize;
-        let dst = ((y * vw + ox + cols.start) * 4) as usize;
-        let len = (cols.end - cols.start) as usize * 4;
-        view[dst..dst + len].copy_from_slice(&popup[src..src + len]);
-    }
-}
-
-/// Converts BGRA8 pixels to opaque RGBA8 in one 32-bit word operation per pixel (auto-vectorizable).
-#[inline]
-fn convert_bgra_slice_to_rgba(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(src.as_chunks::<4>().0)
-    {
-        let px = u32::from_le_bytes(*s);
-        let rgba = (px & 0x0000_FF00)
-            | ((px & 0x00FF_0000) >> 16)
-            | ((px & 0x0000_00FF) << 16)
-            | 0xFF00_0000;
-        *d = rgba.to_le_bytes();
-    }
-}
-
-/// Updates `dst` (size `width x height`) from CEF's BGRA `src`, touching only `dirty_rects` when
-/// the buffer dimensions match and dirty rects are provided.
-fn copy_bgra_dirty_to_rgba(
-    dst: &mut Vec<u8>,
-    dst_size: &mut [u32; 2],
-    src: &[u8],
-    size: [u32; 2],
-    dirty_rects: &[Rect],
-) {
-    let [w, h] = size;
-    let total = w as usize * h as usize * 4;
-    if *dst_size != size || dst.len() != total || dirty_rects.is_empty() {
-        dst.resize(total, 0);
-        convert_bgra_slice_to_rgba(dst, &src[..total]);
-        *dst_size = size;
-        return;
-    }
-    let stride = w as usize * 4;
-    let w_i = w as i32;
-    let h_i = h as i32;
-    for rect in dirty_rects {
-        let x0 = rect.x.clamp(0, w_i) as usize;
-        let y0 = rect.y.clamp(0, h_i) as usize;
-        let x1 = rect.x.saturating_add(rect.width).clamp(0, w_i) as usize;
-        let y1 = rect.y.saturating_add(rect.height).clamp(0, h_i) as usize;
-        if x0 >= x1 || y0 >= y1 {
-            continue;
-        }
-        let row_bytes = (x1 - x0) * 4;
-        if x0 == 0 && x1 == w as usize {
-            let start = y0 * stride;
-            let end = y1 * stride;
-            convert_bgra_slice_to_rgba(&mut dst[start..end], &src[start..end]);
-        } else {
-            for y in y0..y1 {
-                let start = y * stride + x0 * 4;
-                let end = start + row_bytes;
-                convert_bgra_slice_to_rgba(&mut dst[start..end], &src[start..end]);
-            }
-        }
-    }
-}
-
-fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut rgba = vec![0u8; bgra.len()];
-    convert_bgra_slice_to_rgba(&mut rgba, bgra);
-    rgba
-}
-
 pub struct Browsers {
     engine: Engine,
     views: HashMap<u64, View>,
@@ -462,7 +444,6 @@ pub struct Browsers {
     pusher: Pusher,
     pump: Arc<PumpSchedule>,
     open_count: Rc<Cell<usize>>,
-    any_frame_dirty: Rc<Cell<bool>>,
 }
 
 struct View {
@@ -487,7 +468,6 @@ impl Browsers {
             pusher,
             pump,
             open_count: Rc::new(Cell::new(0)),
-            any_frame_dirty: Rc::new(Cell::new(false)),
         }
     }
 
@@ -495,11 +475,6 @@ impl Browsers {
     pub fn active(&self) -> bool {
         // Browsers still closing count too: CEF needs the pump to finish them.
         matches!(self.engine, Engine::Ready) && self.open_count.get() > 0
-    }
-
-    /// Whether any browser painted new pixels since the last `flush_frames`.
-    pub fn has_dirty_frames(&self) -> bool {
-        self.any_frame_dirty.get()
     }
 
     /// Runs scheduled CEF work in a bounded burst and returns the next deadline for the event
@@ -519,21 +494,6 @@ impl Browsers {
             }
         }
         Some(self.pump.next_deadline(Instant::now()))
-    }
-
-    /// Uploads each dirty browser's latest coalesced frame directly into JSNIR once per redraw.
-    pub fn flush_frames(&mut self, host: &mut Host) {
-        if !self.any_frame_dirty.replace(false) {
-            return;
-        }
-        for (&id, view) in &self.views {
-            if !view.inner.frame_dirty.replace(false) {
-                continue;
-            }
-            if let Some((rgba, size)) = view.inner.compose_frame() {
-                host.set_image(format!("browser:{id}"), rgba, size);
-            }
-        }
     }
 
     /// Keeps each tracked browser view matched to its JSNIR body node's exact physical pixels,
@@ -629,10 +589,11 @@ impl Browsers {
                 }
             }
             Command::Close(id) => {
-                if let Some(view) = self.views.remove(&id)
-                    && let Some(host) = view.browser.host()
-                {
-                    host.close_browser(1);
+                if let Some(view) = self.views.remove(&id) {
+                    view.inner.closed.set(true);
+                    if let Some(host) = view.browser.host() {
+                        host.close_browser(1);
+                    }
                 }
             }
         }
@@ -674,8 +635,8 @@ impl Browsers {
                 ..Default::default()
             }),
             pixels: RefCell::new(Pixels::default()),
-            frame_dirty: Cell::new(false),
-            any_frame_dirty: self.any_frame_dirty.clone(),
+            image: format!("browser:{id}"),
+            closed: Cell::new(false),
             pusher: self.pusher.clone(),
             open_count: self.open_count.clone(),
             wants_focus: Cell::new(false),
@@ -1098,20 +1059,29 @@ wrap_render_handler! {
             1
         }
 
-        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+        fn on_popup_show(&self, browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
             if show == 0 {
                 let mut pixels = self.inner.pixels.borrow_mut();
                 pixels.popup = None;
                 pixels.popup_rect = None;
                 drop(pixels);
-                self.inner.mark_dirty();
+                // The page under the popup was never repainted: ask CEF for the whole view again.
+                if let Some(host) = browser.and_then(|b| b.host()) {
+                    host.invalidate(PaintElementType::VIEW);
+                }
             }
         }
 
-        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+        fn on_popup_size(&self, browser: Option<&mut Browser>, rect: Option<&Rect>) {
             if let Some(rect) = rect {
-                self.inner.pixels.borrow_mut().popup_rect =
-                    Some([rect.x, rect.y, rect.width, rect.height]);
+                let new = [rect.x, rect.y, rect.width, rect.height];
+                let old = self.inner.pixels.borrow_mut().popup_rect.replace(new);
+                // A moved popup leaves its old area stale until the page repaints it.
+                if old.is_some_and(|old| old != new)
+                    && let Some(host) = browser.and_then(|b| b.host())
+                {
+                    host.invalidate(PaintElementType::VIEW);
+                }
             }
         }
 
@@ -1138,16 +1108,9 @@ wrap_render_handler! {
             let bgra = unsafe { std::slice::from_raw_parts(buffer, len) };
             let size = [width as u32, height as u32];
             if type_ == PaintElementType::POPUP {
-                self.inner.pixels.borrow_mut().popup = Some((bgra_to_rgba(bgra), size));
-                self.inner.mark_dirty();
+                self.inner.paint_popup(bgra, size);
             } else {
-                let mut pixels = self.inner.pixels.borrow_mut();
-                let Pixels {
-                    view, view_size, ..
-                } = &mut *pixels;
-                copy_bgra_dirty_to_rgba(view, view_size, bgra, size, dirty_rects.unwrap_or(&[]));
-                drop(pixels);
-                self.inner.mark_dirty();
+                self.inner.paint(bgra, size, dirty_rects.unwrap_or(&[]));
             }
         }
     }
@@ -1483,37 +1446,31 @@ mod tests {
 
     #[test]
     fn popups_are_blended_at_their_clipped_rectangle() {
-        // 2x2 black view; a 2x1 white popup at (1, 1) only fits its first column.
-        let mut view = vec![0u8; 2 * 2 * 4];
+        // 2x2 black packet of the whole view; a 2x1 white popup at (1, 1) only fits its first column.
+        let mut packet = vec![0u8; 2 * 2 * 4];
         let popup = vec![255u8; 2 * 4];
-        blend_popup(&mut view, [2, 2], [1, 1, 2, 1], &popup, [2, 1]);
-        assert_eq!(&view[..12], &[0; 12]);
-        assert_eq!(&view[12..16], &[255; 4]);
+        overlay_bgra(&mut packet, [0, 0, 2, 2], &popup, [2, 1], [1, 1]);
+        assert_eq!(&packet[..12], &[0; 12]);
+        assert_eq!(&packet[12..16], &[255; 4]);
     }
 
     #[test]
-    fn bgra_frames_become_opaque_rgba() {
-        assert_eq!(bgra_to_rgba(&[1, 2, 3, 0]), vec![3, 2, 1, 255]);
-    }
-
-    #[test]
-    fn dirty_rect_paint_updates_only_changed_pixels() {
-        let mut dst = [10, 20, 30, 255].repeat(4);
-        let mut dst_size = [2, 2];
-        // BGRA source with distinct pixels everywhere; only (1, 1) is dirty.
+    fn bgra_rect_copies_rows_without_stride_padding() {
+        // 3x2 BGRA buffer with 4 bytes of row padding; the 2x2 rect at (1, 0) skips the first column.
         let src = [
-            9, 8, 7, 0, 6, 5, 4, 0, // row 0
-            3, 2, 1, 0, 100, 150, 200, 0, // row 1
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 0, 0, 0, // row 0
+            13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 0, 0, 0, 0, // row 1
         ];
-        let dirty = [Rect {
-            x: 1,
-            y: 1,
-            width: 1,
-            height: 1,
-        }];
-        copy_bgra_dirty_to_rgba(&mut dst, &mut dst_size, &src, [2, 2], &dirty);
-        assert_eq!(&dst[0..12], &[10, 20, 30, 255].repeat(3));
-        assert_eq!(&dst[12..16], &[200, 150, 100, 255]);
+        assert_eq!(
+            bgra_rect(&src, 16, [1, 0, 2, 2]),
+            vec![5, 6, 7, 8, 9, 10, 11, 12, 17, 18, 19, 20, 21, 22, 23, 24]
+        );
+    }
+
+    #[test]
+    fn rects_are_clipped_to_the_image() {
+        assert_eq!(clip_rect([-2, 1, 5, 9], [4, 3]), Some([0, 1, 3, 2]));
+        assert_eq!(clip_rect([4, 0, 2, 2], [4, 3]), None);
     }
 
     #[test]
@@ -1525,15 +1482,10 @@ mod tests {
         assert!((1.2f64.powf(page_zoom(1.25)) - 1.25).abs() < 1e-9);
         assert_eq!(page_zoom(1.0), 0.0);
 
-        // 3x2 image cropped to 2x2 keeps the top-left 2x2 pixels intact.
-        let src = [
-            1, 2, 3, 255, 4, 5, 6, 255, 9, 9, 9, 255, 7, 8, 9, 255, 10, 11, 12, 255, 9, 9, 9, 255,
-        ];
-        let cropped = crop_rgba(&src, [3, 2], [2, 2]);
-        assert_eq!(
-            cropped,
-            vec![1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
-        );
+        // CEF's buffer 2px larger than the target is cropped to it; a larger one is not.
+        assert_eq!(frame_size([1276, 843], Some([1274, 842])), [1274, 842]);
+        assert_eq!(frame_size([1280, 843], Some([1274, 842])), [1280, 843]);
+        assert_eq!(frame_size([800, 600], None), [800, 600]);
     }
 
     #[test]

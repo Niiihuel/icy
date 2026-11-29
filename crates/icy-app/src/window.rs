@@ -8,6 +8,7 @@ use icy_core::keybinds::{Chord, Keymap, canonical_key};
 use icy_core::platform::{desktop_window_attributes, editor_command_modifier};
 use icy_core::vt::{CellPoint, SelectKind, modified_enter};
 use jsnir::{
+    PixelFormat,
     editor::{EditorEvent, PointSelection},
     host::{Cursor, Host},
 };
@@ -275,6 +276,16 @@ enum Message {
         rgba: Vec<u8>,
         size: [u32; 2],
     },
+    CreateDynamicImage {
+        source: String,
+        size: [u32; 2],
+        format: PixelFormat,
+    },
+    UpdateDynamicImage {
+        source: String,
+        rect: [u32; 4],
+        pixels: Vec<u8>,
+    },
     Browser(browser::Command),
     EditorCommand(String),
     Focus,
@@ -375,6 +386,30 @@ impl Pusher {
 
     pub fn image(&self, source: String, rgba: Vec<u8>, size: [u32; 2]) -> bool {
         self.send(Message::Image { source, rgba, size })
+    }
+
+    /// Creates the dynamic image `source` on the UI thread (`Host::create_dynamic_image`).
+    pub fn create_dynamic_image(
+        &self,
+        source: String,
+        size: [u32; 2],
+        format: PixelFormat,
+    ) -> bool {
+        self.send(Message::CreateDynamicImage {
+            source,
+            size,
+            format,
+        })
+    }
+
+    /// Writes `pixels` into `rect` of the dynamic image `source` (`Host::update_dynamic_image`).
+    /// Messages keep their order, so an update always lands after the create it follows.
+    pub fn update_dynamic_image(&self, source: String, rect: [u32; 4], pixels: Vec<u8>) -> bool {
+        self.send(Message::UpdateDynamicImage {
+            source,
+            rect,
+            pixels,
+        })
     }
 
     pub fn focus(&self) -> bool {
@@ -628,7 +663,6 @@ impl AppWindow {
     fn redraw(&mut self, events: &ActiveEventLoop) {
         let started = Instant::now();
         self.wake = None;
-        self.browsers.flush_frames(&mut self.host);
         self.host.poll();
         let Some(surface) = &mut self.surface else {
             return;
@@ -1561,6 +1595,20 @@ impl ApplicationHandler for AppWindow {
                 }
                 Message::PushKeyed(key, text) => self.host.push_keyed(key, text),
                 Message::Image { source, rgba, size } => self.host.set_image(source, rgba, size),
+                Message::CreateDynamicImage {
+                    source,
+                    size,
+                    format,
+                } => self.host.create_dynamic_image(source, size, format),
+                Message::UpdateDynamicImage {
+                    source,
+                    rect,
+                    pixels,
+                } => {
+                    if let Err(error) = self.host.update_dynamic_image(&source, rect, &pixels) {
+                        eprintln!("icy: dynamic image update rejected: {error}");
+                    }
+                }
                 Message::Browser(command) => {
                     if let browser::Command::Close(id) = command {
                         self.host.remove_image(&format!("browser:{id}"));
@@ -1605,9 +1653,6 @@ impl ApplicationHandler for AppWindow {
         // Event-driven CEF pump: wakes only when Chromium schedules work (never forcing redraws
         // unless CEF actually painted a new frame).
         let cef_deadline = self.browsers.pump_due(now);
-        if self.browsers.has_dirty_frames() {
-            self.request_redraw();
-        }
         let host_deadline = self.host.next_deadline();
         let next = [self.wake, host_deadline, cef_deadline]
             .into_iter()

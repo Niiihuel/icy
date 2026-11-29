@@ -161,7 +161,7 @@ Durante el diseño se verificó el contrato real en `Jurui/app/jsnir.d.ts` y `Ju
 1. `BrowserView` (`app/browser.tsx`) mide su cuerpo con `jsnir.columns` y envía una petición `browser` con la operación.
 2. `handle_request` (`crates/icy-app/src/main.rs`) la traduce a `browser::Command` y la envía por el puente (`BridgeEvent::Browser`).
 3. `run_bridge` la reenvía con `Pusher::browser` al hilo principal (`user_event` en `window.rs`), donde vive CEF.
-4. `Browsers` (`crates/icy-app/src/browser.rs`) aplica el comando. CEF entrega un frame BGRA; `on_paint` lo convierte a RGBA y lo publica como imagen `browser:<id>`.
+4. `Browsers` (`crates/icy-app/src/browser.rs`) aplica el comando. CEF entrega un frame BGRA; `on_paint` envía a JSNIR solo los rectángulos sucios, tal cual, con `update_dynamic_image` sobre la imagen dinámica `browser:<id>` (`PixelFormat::Bgra8`). Los popups se componen sobre la misma imagen.
 5. El `<Image source="browser:<id>">` del tile la muestra. Dirección, título, carga y errores vuelven a TSX como `browserState`.
 
 El id del navegador es el id del tile. Varios tiles de navegador conviven como terminales: se mueven, redimensionan, apilan y aparecen en el overview.
@@ -192,7 +192,7 @@ El sidebar, la paleta y los enlaces de la terminal usan `openBrowser`. Al pasar 
 
 **Límites conocidos.**
 
-- Copia de frame por CPU en cada pintado (BGRA → RGBA): páginas con vídeo o a 60 fps consumen CPU. Mejora posible: OSR acelerado con texturas compartidas.
+- **Copia de frame por CPU (resuelto en JSNIR `6376e69`):** antes cada pintado se convertía de BGRA a RGBA en CPU. Ahora las imágenes dinámicas suben solo los rectángulos sucios a una textura persistente y la GPU muestrea BGRA sin conversión. Queda pendiente el OSR acelerado con texturas compartidas.
 - Sin composición IME: la entrada CJK no se compone dentro de la página. El pegado sí funciona (`insert_text`).
 - Sin DevTools, sin menú contextual y solo clic izquierdo.
 - Sin sandbox (`no_sandbox`). El bombeo de mensajes es de 33 ms en reposo, de 16 ms durante 3 s tras cada interacción, y la cadencia de OSR sigue la tasa de refresco del monitor (60–240 Hz).

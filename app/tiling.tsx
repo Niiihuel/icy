@@ -29,6 +29,14 @@ function overviewWorkspace(): number {
   return index >= 0 ? index : tilingState.value.activeWorkspace;
 }
 
+// The overview workspace under the pointer: its label shows like the selected one's.
+const overviewHovered = signal<number | null>(null);
+
+// The filter bar stays while the field is being edited or holds a filter.
+function overviewFilterShown(): boolean {
+  return overviewFiltering.value || overviewFilter.value !== "";
+}
+
 // The workspace the stack centres: the overview follows its selection, and on close the
 // stack heads straight for the picked workspace before the host has switched to it.
 function centeredWorkspace(): number {
@@ -301,7 +309,7 @@ function TilingWorkspaceView(): Element {
         <WindowDragOverlay area={() => area.value} />
 
         <OverviewLabels area={() => area.value} />
-        <Show when={() => overviewOpen2.value} style={{ position: "absolute", left: 0, top: 0 }}>
+        <Show when={() => overviewOpen2.value && overviewFilterShown()} style={{ position: "absolute", left: 0, top: 0 }}>
           {() => <OverviewFilterBar area={() => area.value} />}
         </Show>
         <WorkspacePill area={() => area.value} />
@@ -335,8 +343,9 @@ function overviewWorkspaceTop(index: number, area: [number, number]): number {
   return area[1] / 2 + ((index - centeredWorkspace()) * workspacePitch(area) - area[1] / 2) * zoom;
 }
 
-// Overview: each workspace's name and Alt+N in the gap above it. Always mounted (no presses), shown by
-// opacity, and moved with the same spring as the stack.
+// Overview: each workspace's name and Alt+N in the gap above it, only for the selected workspace and
+// the one under the pointer. Always mounted, shown by opacity (no layout shift), and moved with the
+// same spring as the stack.
 function OverviewLabels(props: { area: () => [number, number] }): Element {
   const layout = overviewFilterLayout;
   const zoom = tilingMotion.overviewZoom;
@@ -345,13 +354,14 @@ function OverviewLabels(props: { area: () => [number, number] }): Element {
       style={{ position: "absolute", left: 0, top: 0 }}>
       {(index) => {
         const current = () => overviewOpen2.value && overviewWorkspace() === index();
+        const shown = () => current() || (overviewOpen2.value && overviewHovered.value === index());
         return (
           <Row
             style={() => ({ position: "absolute", left: props.area()[0] * (1 - zoom) / 2, top: 0,
               width: props.area()[0] * zoom, height: layout.labelHeight, align: "center", gap: spacing.unit * 2 })}
             paint={() => ({
               y: overviewWorkspaceTop(index(), props.area()) - layout.labelHeight,
-              opacity: overviewOpen2.value ? 1 : 0,
+              opacity: shown() ? 1 : 0,
               transitions: [workspaceTransition("y"), smoothTransition("opacity", motion.fast)],
             })}
           >
@@ -359,10 +369,6 @@ function OverviewLabels(props: { area: () => [number, number] }): Element {
               paint={() => ({ color: current() ? palette().textPrimary : palette().textSecondary,
                 transitions: [smoothTransition("color", motion.fast)] })}>
               {() => workspaceLabel(index())}
-            </Text>
-            <Text font={{ family: fontFamilies.sans, size: typeScale.caption }}
-              paint={() => ({ color: palette().textMuted })}>
-              {() => String(workspaceList()[index()]?.panes.length || "")}
             </Text>
             <Box style={{ grow: 1 }} />
             {index() < 9 ? (
@@ -514,6 +520,10 @@ function WorkspaceLayer(props: { index: () => number; area: () => [number, numbe
     <Box
       style={() => ({ position: "absolute", left: 0, top: 0, width: props.area()[0], height: props.area()[1] })}
       onPress={() => { if (overviewOpen2.value && !overviewDragged) openWorkspaceFromOverview(props.index()); }}
+      onHover={(inside) => {
+        if (inside) overviewHovered.value = props.index();
+        else if (overviewHovered.value === props.index()) overviewHovered.value = null;
+      }}
       paint={() => ({
         y: (props.index() - centeredWorkspace()) * workspacePitch(props.area()),
         radius: overviewOpen2.value ? zoomed(radii.panel) : 0,
@@ -535,15 +545,15 @@ function WorkspaceLayer(props: { index: () => number; area: () => [number, numbe
         align: "center", padding: zoomed(emptyStateLayout.padding) })}>
         <Text lines={1} font={{ family: fontFamilies.sans, size: zoomed(typeScale.caption) }}
           paint={() => ({
-            color: selected() || dropHere() ? palette().textPrimary : palette().textMuted,
-            opacity: overviewOpen2.value && empty() ? 1 : 0,
-            transitions: [smoothTransition("color", motion.fast), smoothTransition("opacity", motion.fast)],
+            color: palette().textMuted,
+            opacity: overviewOpen2.value && empty() && !addWorkspace() ? 1 : 0,
+            transitions: [smoothTransition("opacity", motion.fast)],
           })}>
-          {() => addWorkspace()
-            ? overviewDrag.value ? "Drop here for a new workspace" : "Add workspace"
-            : "No windows yet"}
+          {() => "No windows yet"}
         </Text>
       </Column>
+      <AddWorkspaceCard area={props.area} shown={() => overviewOpen2.value && addWorkspace()}
+        active={() => selected() || dropHere()} />
       <For each={() => view().columns.map((column, index) => ({ ...column, index }))}
         key={(column) => column.id}
         style={() => ({ position: "absolute", left: 0, top: 0, width: props.area()[0], height: props.area()[1] })}
@@ -640,6 +650,44 @@ function WorkspaceLayer(props: { index: () => number; area: () => [number, numbe
       </For>
     </Box>
   );
+}
+
+// The trailing empty workspace: a dashed card with a plus and no text. JSNIR paints no dashed edge,
+// so the outline is short bars. Always mounted, shown by opacity.
+function AddWorkspaceCard(props: { area: () => [number, number]; shown: () => boolean; active: () => boolean }): Element {
+  const layout = overviewAddLayout;
+  const zoomed = (size: number) => size / tilingMotion.overviewZoom;
+  const inset = () => zoomed(emptyStateLayout.padding);
+  const size = (): [number, number] => [props.area()[0] - inset() * 2, props.area()[1] - inset() * 2];
+  const color = () => props.active() ? accent().brand : palette().textMuted;
+  return (
+    // The trailing workspace only peeks in below the active one, so the "+" sits in its top edge, not its centre.
+    <Column style={() => ({ position: "absolute", left: inset(), top: inset(), width: size()[0], height: size()[1],
+      align: "center", justify: "start", padding: [zoomed(layout.glyph), 0, 0, 0] })}
+      paint={() => ({ opacity: props.shown() ? layout.opacity : 0, transitions: [smoothTransition("opacity", motion.fast)] })}>
+      <For each={() => dashedOutline(size()[0], size()[1], zoomed(layout.dash), zoomed(layout.gap), zoomed(layout.stroke))}
+        key={(rect) => rect.join(",")} style={{ position: "absolute", left: 0, top: 0 }}>
+        {(rect) => (
+          <Box style={() => ({ position: "absolute", left: rect()[0], top: rect()[1], width: rect()[2], height: rect()[3] })}
+            paint={() => ({ background: color(), transitions: [smoothTransition("background", motion.fast)] })} />
+        )}
+      </For>
+      <Glyph name="plus" size={zoomed(layout.glyph)} color={color} />
+    </Column>
+  );
+}
+
+// [x, y, width, height] bars that trace a rectangle's outline as dashes.
+function dashedOutline(width: number, height: number, dash: number, gap: number, stroke: number): TilingRect[] {
+  const bars: TilingRect[] = [];
+  const along = (length: number, bar: (offset: number, size: number) => TilingRect) => {
+    for (let offset = 0; offset < length; offset += dash + gap) bars.push(bar(offset, Math.min(dash, length - offset)));
+  };
+  along(width, (x, size) => [x, 0, size, stroke]);
+  along(width, (x, size) => [x, height - stroke, size, stroke]);
+  along(height, (y, size) => [0, y, stroke, size]);
+  along(height, (y, size) => [width - stroke, y, stroke, size]);
+  return bars;
 }
 
 function isEmptyWorkspace(): boolean {

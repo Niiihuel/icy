@@ -18,11 +18,10 @@ type PaletteResult = {
 interface PaletteGroup {
   label: string;
   results: PaletteResult[];
-  cards?: boolean;
 }
 
-type PaletteRow = { key: string; heading: string } | { key: string; result: PaletteResult } |
-  { key: string; cards: PaletteResult[]; columns: number };
+// A wheel item: a section heading (skipped by the keyboard) or a result.
+type PaletteRow = { key: string; selectable: false; heading: string } | { key: string; selectable: true; result: PaletteResult };
 
 const paletteRequest = signal<PaletteRequest | null>(null);
 let paletteKeyHandler: ((action: string) => void) | undefined;
@@ -123,7 +122,7 @@ function launcherGroups(q: string, cwd: string): PaletteGroup[] {
   const groups: PaletteGroup[] = [];
   const address = q ? resolveAddress(q, false) : "";
   if (address) groups.push({ label: "Browser", results: [{ key: "url", icon: "globe", label: address, onSelect: () => openBrowser(address, cwd) }] });
-  if (!q) groups.push({ label: "Recent sessions", results: paletteSessions("", true), cards: true });
+  if (!q) groups.push({ label: "Recent sessions", results: paletteSessions("", true) });
   groups.push({ label: "New session", results: launcherAgents(q) });
   groups.push({ label: "Actions", results: actions.filter((action) => paletteMatches(q, action.label, action.detail ?? "")) });
   if (q) groups.push({ label: "Sessions", results: paletteSessions(q) });
@@ -135,29 +134,18 @@ function launcherGroups(q: string, cwd: string): PaletteGroup[] {
   }
   groups.push({ label: "Files in output", results: artifacts });
   if (!q) groups.push({ label: "Sessions", results: paletteSessions("").filter((item) =>
-    !groups.some((group) => group.cards && group.results.some((recent) => recent.key === item.key))) });
+    !groups.some((group) => group.label === "Recent sessions" && group.results.some((recent) => recent.key === item.key))) });
   return groups;
 }
 
-function PaletteResultRow(props: { result: () => PaletteResult; selected: () => boolean; onSelect: () => void;
-  cardWidth?: () => number }): Element {
+function PaletteResultRow(props: { result: () => PaletteResult; selected: () => boolean; onSelect: () => void }): Element {
   const layout = launcherLayout;
-  const card = !!props.cardWidth;
   return (
     <Row
-      style={() => ({ height: card ? layout.recentHeight : layout.rowHeight, width: props.cardWidth?.(),
-        margin: card ? undefined : [0, layout.scrollGutter, layout.rowGap, 0],
-        minWidth: 0,
-        padding: [0, layout.rowInset, 0, layout.rowInset],
-        align: "center", gap: layout.rowInset, shrink: 0 })}
+      style={{ grow: 1, minWidth: 0, height: layout.rowHeight,
+        padding: [0, layout.rowInset, 0, layout.rowInset], align: "center", gap: layout.rowInset }}
       onPress={props.onSelect}
-      paint={() => ({
-        ...selectableRowPaint(props.selected()),
-        // A recent-session card keeps its frame; the selection only brightens it.
-        ...(card && !props.selected() ? { edge: palette().border } : {}),
-        shadows: card ? [shadows.panel] : undefined,
-        transitions: [smoothTransition("edge", motion.fast)],
-      })}
+      paint={() => ({ ...selectableRowPaint(false) })}
     >
       <Box style={{ width: spacing.control, height: spacing.control, align: "center", justify: "center", shrink: 0 }}>
         {props.result().image ? (
@@ -174,7 +162,7 @@ function PaletteResultRow(props: { result: () => PaletteResult; selected: () => 
             paint={() => ({ color: palette().textMuted })}>{() => props.result().detail ?? ""}</Text>}
         </Show>
       </Column>
-      <Show when={() => !card && (props.selected() || !!props.result().target)} style={{ shrink: 0 }}>
+      <Show when={() => props.selected() || !!props.result().target} style={{ shrink: 0 }}>
         {() => <Dynamic value={props.selected}>
           {(selected) => selected ? <KbdKey label="↵" /> :
             <Glyph name="arrow-right" size={layout.icon} color={() => palette().textMuted} />}
@@ -210,52 +198,84 @@ function LauncherSearchBar(props: { children: Element | Element[] }): Element {
   );
 }
 
-// Where the floating chrome starts: a fixed height, so the bar never moves while results change.
-function floatingTop(): number {
-  return Math.max(floatingLayout.minTop, viewportSize.value[1] * floatingLayout.topFraction);
+interface WheelItem { key: string; selectable: boolean }
+
+// The next selectable item `step` away from `key`, skipping headings; undefined at either end.
+function wheelStep<T extends WheelItem>(items: T[], key: string | undefined, step: -1 | 1): T | undefined {
+  for (let i = items.findIndex((item) => item.key === key) + step; i >= 0 && i < items.length; i += step) {
+    if (items[i].selectable) return items[i];
+  }
+  return undefined;
 }
 
-// Room left under the search bar, above the hints at the bottom of the window.
-function floatingRoom(): number {
-  return Math.max(0, viewportSize.value[1] - floatingTop() - floatingLayout.searchHeight - floatingLayout.gap * 2
-    - floatingLayout.hintsHeight - floatingLayout.hintsBottom);
+// Pose of a row `distance` rows from the highlight: the list wraps a cylinder whose radius is
+// pitch / anglePerRow, so rows bunch up toward the edges and shrink, dim and fade as they turn away.
+function wheelPose(distance: number, pitch: number, rowHeight: number, centre: number) {
+  const layout = wheelPickerLayout;
+  const angle = distance * layout.anglePerRow;
+  const facing = Math.cos(angle);
+  return {
+    y: centre + pitch / layout.anglePerRow * Math.sin(angle) - rowHeight / 2,
+    scaleX: 1 - (1 - facing) * layout.depth,
+    scaleY: Math.max(0, facing),
+    opacity: Math.abs(angle) >= Math.PI / 2 ? 0 : facing ** layout.fadePower,
+  };
 }
 
-// Shortcut hints at the bottom of the window, outside every panel.
-function PaletteHints(props: { children: Element | Element[] }): Element {
+// A list picker on a cylinder: the rows roll under a fixed highlight line at the centre of the
+// viewport. A click picks a row; the keyboard steps through `wheelStep`.
+// shortcut: no mouse-wheel stepping, JSNIR does not send wheel events to TSX (ARCHITECTURE item 10).
+function WheelList<T extends WheelItem>(props: { items: () => T[]; selected: () => string | undefined;
+  pitch: number; rowHeight: number; inset: number; width: () => number; height: () => number;
+  onPick: (item: T) => void; row: (item: () => T, selected: () => boolean) => Element }): Element {
+  const rowWidth = () => Math.max(0, props.width() - props.inset * 2);
+  const distance = (key: string) => props.items().findIndex((item) => item.key === key)
+    - Math.max(0, props.items().findIndex((item) => item.key === props.selected()));
+  const transitions = [springTransition("y", niriMotion.wheel), springTransition("scaleX", niriMotion.wheel),
+    springTransition("scaleY", niriMotion.wheel), smoothTransition("opacity", motion.fast)];
   return (
-    <Row style={() => ({ position: "fixed", left: 0, width: viewportSize.value[0], height: floatingLayout.hintsHeight,
-      top: viewportSize.value[1] - floatingLayout.hintsBottom - floatingLayout.hintsHeight,
-      align: "center", justify: "center", gap: launcherLayout.gutter, layer: launcherLayout.layer + 1 })}>
-      {props.children}
-    </Row>
+    <Box style={() => ({ height: props.height(), width: props.width(), shrink: 0, clip: true })}>
+      {/* Drawn before the rows (under them): a line, no fill, so clicks still reach the rows. */}
+      <Box style={() => ({ position: "absolute", left: props.inset, top: (props.height() - props.rowHeight) / 2,
+        width: rowWidth(), height: props.rowHeight })}
+        paint={() => selectableRowPaint(true)} />
+      <For each={props.items} key={(item) => item.key} style={{ position: "absolute", left: 0, top: 0 }}>
+        {(item) => (
+          <Row style={() => ({ position: "absolute", left: props.inset, top: 0, width: rowWidth(),
+            height: props.rowHeight, shrink: 0 })}
+            onPress={() => { if (item().selectable) props.onPick(item()); }}
+            paint={() => ({ ...wheelPose(distance(item().key), props.pitch, props.rowHeight, props.height() / 2),
+              transitions })}>
+            {props.row(item, () => props.selected() === item().key)}
+          </Row>
+        )}
+      </For>
+    </Box>
   );
 }
 
-// The dimmed layer under the floating chrome; a click on it closes the modal.
-function PaletteBackdrop(props: { children: Element | Element[] }): Element {
+// A palette card centred in the window on both axes, over the scrim. A click on the scrim closes it.
+function PaletteModal(props: { width: () => number; height: () => number; children: Element | Element[] }): Element {
   return (
-    <Column
-      style={() => ({
-        position: "fixed", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1],
-        align: "center", padding: [floatingTop(), 0, 0, 0], layer: launcherLayout.layer,
-      })}
-    >
-      <Box
-        style={() => ({ position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] })}
-        onPress={closePalette}
-        paint={canvasFirstScrimPaint}
-      />
-      {props.children}
-    </Column>
+    <Box style={() => ({ position: "fixed", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1],
+      layer: launcherLayout.layer })}>
+      <Box style={() => ({ position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] })}
+        onPress={closePalette} paint={canvasFirstScrimPaint} />
+      <Column style={() => ({ position: "absolute", left: (viewportSize.value[0] - props.width()) / 2,
+        top: (viewportSize.value[1] - props.height()) / 2, width: props.width(), height: props.height() })}
+        onPress={() => {}} paint={canvasFirstCardPaint}>
+        {props.children}
+      </Column>
+    </Box>
   );
 }
 
+// A section heading inside the wheel: a wheel row, so it takes the same pitch as the results.
 function LauncherHeading(props: { label: Source<string> }): Element {
   const layout = launcherLayout;
   return (
-    <Row style={{ height: layout.headingHeight, align: "center", gap: layout.rowInset,
-      padding: [0, layout.rowInset, 0, layout.scrollGutter], shrink: 0 }}>
+    <Row style={{ grow: 1, minWidth: 0, height: layout.rowHeight, align: "center", gap: layout.rowInset,
+      padding: [0, layout.rowInset, 0, layout.rowInset] }}>
       <Text font={{ family: fontFamilies.sans, size: typeScale.label }}
         paint={() => ({ color: palette().textMuted })}>{props.label}</Text>
       <Box style={{ grow: 1, height: spacing.hairline }} paint={() => ({ background: palette().border })} />
@@ -286,23 +306,15 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
   const cursor = signal<string | null>(null);
   const rows = signal<PaletteRow[]>([]);
   const choices = signal<PaletteResult[]>([]);
-  const gridWidth = () => Math.max(0, launcherWidth() - layout.rowInset - layout.scrollGutter - spacing.hairline * 2);
   effect(() => {
     if (folder.value) return;
     const q = query.value.trim();
     const groups: PaletteGroup[] = mode === "sessions" ? [{ label: "Sessions", results: paletteSessions(q) }]
       : mode === "new-session" ? [{ label: "New session", results: launcherAgents(q) }] : launcherGroups(q, cwd);
-    rows.value = groups.filter((group) => group.results.length > 0).flatMap(({ label, results, cards }): PaletteRow[] => {
-      const heading = { key: `heading:${label}`, heading: label };
-      if (!cards) return [heading, ...results.map((result) => ({ key: result.key, result }))];
-      const columns = Math.max(1, Math.min(layout.recentColumns,
-        Math.floor((gridWidth() + layout.recentGap) / (layout.recentCardMin + layout.recentGap))));
-      const grid: PaletteRow[] = [heading];
-      for (let i = 0; i < results.length; i += columns) {
-        grid.push({ key: `recent-row:${i}:${columns}`, cards: results.slice(i, i + columns), columns });
-      }
-      return grid;
-    });
+    rows.value = groups.filter((group) => group.results.length > 0).flatMap(({ label, results }): PaletteRow[] => [
+      { key: `heading:${label}`, selectable: false, heading: label },
+      ...results.map((result): PaletteRow => ({ key: result.key, selectable: true, result })),
+    ]);
     choices.value = groups.flatMap((group) => group.results);
   });
   const selection = () => choices.value.find((choice) => choice.key === cursor.value) ?? choices.value[0];
@@ -318,10 +330,8 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
     result.onSelect();
   };
   const move = (step: -1 | 1) => {
-    const items = choices.value;
-    const index = items.findIndex((item) => item.key === selection()?.key);
-    const next = items[index + step];
-    if (next) cursor.value = next.key;
+    const next = wheelStep(rows.value, selection()?.key, step);
+    if (next?.selectable) cursor.value = next.result.key;
   };
   const back = () => {
     if (mode === "folder") closePalette();
@@ -340,20 +350,13 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
   });
   const placeholder = mode === "sessions" ? "Search sessions"
     : mode === "new-session" ? "Search agents or terminal" : "Search or enter a URL";
-  const pickedRow = signal<string | null>(null);
-  effect(() => {
-    const key = cursor.value;
-    pickedRow.value = key === null ? null : rows.value.find((row) => row.key === key ||
-      ("cards" in row && row.cards.some((card) => card.key === key)))?.key ?? null;
-  });
-  const estimate = (row: PaletteRow) => "heading" in row ? layout.headingHeight + layout.sectionGap
-    : "cards" in row ? layout.recentHeight + layout.recentGap : layout.rowHeight + layout.rowGap;
-  // The panel fits its results (up to the room on screen): no empty card under a short list.
-  const panelHeight = () => rows.value.length === 0 ? floatingLayout.emptyHeight
-    : Math.min(floatingRoom(), layout.height,
-      rows.value.reduce((sum, row) => sum + estimate(row), layout.rowInset * 2));
+  // The wheel's height follows its results; an empty result set shows one line.
+  const hintsHeight = floatingLayout.hintsHeight + spacing.unit * 2;
+  const listHeight = () => rows.value.length === 0 ? floatingLayout.emptyHeight
+    : Math.max(0, Math.min(wheelPickerLayout.height,
+      viewportSize.value[1] - floatingLayout.searchHeight - hintsHeight - layout.margin * 2));
   const search = () => (
-    <Column style={{ clip: true }} onPress={() => {}} paint={canvasFirstCardPaint}>
+    <Column style={{ grow: 1, minHeight: 0 }}>
       <LauncherSearchBar>
         <Glyph name="search" size={layout.icon} color={() => palette().textMuted} />
         <TextInput autoFocus retainOnSubmit value={query.value}
@@ -369,44 +372,24 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
           paint={() => ({ color: palette().textPrimary })}
         />
       </LauncherSearchBar>
-      {/* No right padding: the rows' gutter holds the scrollbar, so it sits against the panel edge. */}
-      <Box style={() => ({ height: panelHeight(), minHeight: 0, padding: [0, 0, 0, layout.rowInset],
-        clip: true })}
-        paint={() => ({ transitions: [smoothTransition("height", motion.fast)] })}>
-        <Dynamic value={() => rows.value.length > 0} style={{ grow: 1, minHeight: 0 }}>
-          {(hasResults) => hasResults ? (
-            <LazyRows items={() => rows.value} key={(row) => row.key} padding={[layout.rowInset, layout.rowInset]}
-              estimate={estimate}
-              resetScrollOn={() => query.value.trim()} reveal={() => pickedRow.value}
-              revealAlign={0.5} revealSmooth>
-              {(row) => {
-                const entry = row();
-                if ("heading" in entry) return (
-                  <Column style={{ padding: [layout.sectionGap, 0, 0, 0], shrink: 0 }}>
-                    <LauncherHeading label={entry.heading} />
-                  </Column>
-                );
-                if ("cards" in entry) return (
-                  <For each={() => (row() as { cards: PaletteResult[] }).cards} key={(card) => card.key}
-                    style={{ direction: "row", gap: layout.recentGap, margin: [0, 0, layout.recentGap, 0], shrink: 0 }}>
-                    {(card) => <PaletteResultRow result={card} selected={() => selection()?.key === card().key}
-                      cardWidth={() => Math.max(0, (gridWidth() - layout.recentGap * (entry.columns - 1)) / entry.columns)}
-                      onSelect={() => pick(card())} />}
-                  </For>
-                );
-                const result = () => (row() as { result: PaletteResult }).result;
-                return <PaletteResultRow result={result} selected={() => selection()?.key === result().key}
-                  onSelect={() => pick(result())} />;
-              }}
-            </LazyRows>
-          ) : (
-            <Box style={{ grow: 1, align: "center", justify: "center" }}>
-              <EmptyState compact title={() => mode === "sessions" ? query.value.trim() ? "No matching sessions" : "No sessions yet" : "No results"} />
-            </Box>
-          )}
-        </Dynamic>
-      </Box>
-      <Row style={{ height: floatingLayout.hintsHeight + spacing.unit * 2, align: "center", justify: "center",
+      <Dynamic value={() => rows.value.length > 0} style={() => ({ height: listHeight(), shrink: 0 })}>
+        {(hasResults) => hasResults ? (
+          <WheelList items={() => rows.value} selected={() => selection()?.key} pitch={layout.rowHeight + layout.rowGap}
+            rowHeight={layout.rowHeight} inset={layout.rowInset} width={launcherWidth} height={listHeight}
+            onPick={(row) => { if (row.selectable) pick(row.result); }}
+            row={(item, selected) => {
+              const entry = item();
+              if (!entry.selectable) return <LauncherHeading label={entry.heading} />;
+              const result = () => (item() as { result: PaletteResult }).result;
+              return <PaletteResultRow result={result} selected={selected} onSelect={() => pick(result())} />;
+            }} />
+        ) : (
+          <Box style={{ grow: 1, align: "center", justify: "center" }}>
+            <EmptyState compact title={() => mode === "sessions" ? query.value.trim() ? "No matching sessions" : "No sessions yet" : "No results"} />
+          </Box>
+        )}
+      </Dynamic>
+      <Row style={{ height: hintsHeight, align: "center", justify: "center",
         gap: launcherLayout.gutter, shrink: 0 }}
         paint={launcherEdge([spacing.hairline, 0, 0, 0])}>
         <PaletteHint keys={["↑", "↓"]} label="Navigate" />
@@ -415,21 +398,21 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
       </Row>
     </Column>
   );
+  // The folder browser keeps a fixed height; search results size the card to their wheel.
+  const folderHeight = () => Math.min(layout.height, viewportSize.value[1] - layout.margin * 2);
+  const searchHeight = () => floatingLayout.searchHeight + listHeight() + hintsHeight;
   return (
-    <PaletteBackdrop>
-      {/* The folder browser needs a fixed height; search results size the panel to themselves. */}
-      <Dynamic value={() => folder.value}
-        style={() => ({ width: launcherWidth(), minHeight: 0,
-          height: folder.value ? Math.min(layout.height, floatingRoom() + floatingLayout.searchHeight
-            + floatingLayout.gap * 2 + floatingLayout.hintsHeight) : undefined })}>
+    <PaletteModal width={launcherWidth} height={() => folder.value ? folderHeight() : searchHeight()}>
+      {/* The folder browser swaps in for the search card. */}
+      <Dynamic value={() => folder.value} style={{ grow: 1, minHeight: 0 }}>
         {(selected) => selected ? <LauncherFolders cwd={cwd} target={selected} back={back} canGoBack={mode !== "folder"}
           onKeys={(handler) => { folderKeys = handler; onCleanup(() => { folderKeys = undefined; }); }} /> : search()}
       </Dynamic>
-    </PaletteBackdrop>
+    </PaletteModal>
   );
 }
 
-interface WorkspaceRow {
+interface WorkspaceRow extends WheelItem {
   index: number;
   label: string;
   // Its windows, by name.
@@ -438,13 +421,14 @@ interface WorkspaceRow {
 
 function workspaceRows(query: string): WorkspaceRow[] {
   return workspaceList().map((workspace, index): WorkspaceRow => ({
-    index,
+    key: String(index), selectable: true, index,
     label: workspaceLabel(index),
     detail: workspace.panes.map(windowLabel).filter((name) => name.length > 0).join(" · "),
   })).filter((row) => paletteMatches(query, row.label, row.detail));
 }
 
-// Canvas First pilot: the search field and selection wheel share one centered surface.
+
+// Workspace switcher: a search field over a WheelList in a centred card.
 function WorkspaceSwitcherBody(): Element {
   const layout = workspaceSwitcherLayout;
   const query = signal("");
@@ -452,14 +436,10 @@ function WorkspaceSwitcherBody(): Element {
   const rows = () => workspaceRows(query.value.trim());
   const position = () => Math.max(0, rows().findIndex((row) => row.index === cursor.value));
   const width = () => Math.min(layout.width, Math.max(0, viewportSize.value[0] - layout.inset * 2));
-  const pitch = layout.rowHeight + layout.rowGap;
   const chromeHeight = layout.inset * 2 + layout.searchHeight + layout.gap * 2 + floatingLayout.hintsHeight;
-  const wheelHeight = () => Math.min(layout.wheelHeight,
+  const wheelHeight = () => Math.min(wheelPickerLayout.height,
     Math.max(0, viewportSize.value[1] - chromeHeight - layout.inset * 2));
   const height = () => chromeHeight + wheelHeight();
-  const viewport = () => ({ left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] });
-  const card = () => ({ position: "absolute" as const, left: (viewportSize.value[0] - width()) / 2,
-    top: (viewportSize.value[1] - height()) / 2, width: width(), height: height() });
   const pick = (row = rows()[position()]) => {
     if (!row) return;
     closePalette();
@@ -480,11 +460,8 @@ function WorkspaceSwitcherBody(): Element {
     if (paletteKeyHandler === handleKey) paletteKeyHandler = undefined;
   });
   return (
-    <Box style={() => ({ position: "fixed", ...viewport(), layer: launcherLayout.layer })}>
-      <Box style={() => ({ position: "absolute", ...viewport() })} onPress={closePalette}
-        paint={canvasFirstScrimPaint} />
-      <Column style={() => ({ ...card(), gap: layout.gap, padding: layout.inset })}
-        onPress={() => {}} paint={canvasFirstCardPaint}>
+    <PaletteModal width={width} height={height}>
+      <Column style={{ grow: 1, gap: layout.gap, padding: layout.inset }}>
         <Row style={{ height: layout.searchHeight, padding: [0, layout.gap, 0, layout.gap],
           align: "center", gap: layout.gap, shrink: 0 }}
           paint={() => ({ background: palette().appBg, edge: palette().border,
@@ -499,28 +476,16 @@ function WorkspaceSwitcherBody(): Element {
             paint={() => ({ color: palette().textPrimary })}
           />
         </Row>
-
-        {/* Rows are placed from the wheel's centre, so a move only changes their `y` (one spring). */}
-        <Box style={() => ({ height: wheelHeight(), shrink: 0, clip: true })}>
-          <For each={rows} key={(row) => row.index} style={{ position: "absolute", left: 0, top: 0 }}>
-            {(row) => {
-              const at = () => rows().findIndex((entry) => entry.index === row().index);
-              const distance = () => Math.abs(at() - position());
+        <Show when={() => rows().length > 0}>
+          {() => <WheelList items={rows} selected={() => String(rows()[position()]?.index)}
+            pitch={layout.rowHeight + layout.rowGap} rowHeight={layout.rowHeight} inset={0}
+            width={() => width() - layout.inset * 2} height={wheelHeight}
+            onPick={pick}
+            row={(row) => {
               return (
-                <Row
-                  style={() => ({ position: "absolute", left: 0, top: 0,
-                    width: Math.max(0, width() - layout.inset * 2), height: layout.rowHeight,
-                    padding: [0, layout.gap, 0, layout.gap], align: "center", gap: layout.inset })}
-                  onPress={() => pick(row())}
-                  paint={() => ({
-                    ...selectableRowPaint(distance() === 0),
-                    y: (wheelHeight() - layout.rowHeight) / 2 + (at() - position()) * pitch,
-                    opacity: distance() > layout.visibleRows ? 0 : Math.max(0, 1 - distance() * layout.opacityStep),
-                    scale: Math.max(layout.minScale, 1 - distance() * layout.scaleStep),
-                    transitions: [springTransition("y"), springTransition("scale"),
-                      smoothTransition("opacity", motion.fast), smoothTransition("edge", motion.fast)],
-                  })}
-                >
+                <Row style={{ grow: 1, minWidth: 0, height: layout.rowHeight, padding: [0, layout.gap, 0, layout.gap],
+                  align: "center", gap: layout.inset }}
+                  paint={() => selectableRowPaint(false)}>
                   <Text lines={1} font={{ family: fontFamilies.sans, size: typeScale.title, weight: fontWeights.medium }}
                     paint={() => ({ color: palette().textPrimary })}>{() => row().label}</Text>
                   <Text lines={1} style={{ grow: 1, minWidth: 0 }} font={{ family: fontFamilies.sans, size: typeScale.caption }}
@@ -529,12 +494,11 @@ function WorkspaceSwitcherBody(): Element {
                     paint={() => ({ color: palette().textMuted })}>{() => String(row().index + 1)}</Text>
                 </Row>
               );
-            }}
-          </For>
-          <Show when={() => rows().length === 0} style={{ grow: 1, align: "center", justify: "center" }}>
-            {() => <EmptyState compact centered title="No matching workspaces" />}
-          </Show>
-        </Box>
+            }} />}
+        </Show>
+        <Show when={() => rows().length === 0} style={() => ({ height: wheelHeight(), shrink: 0 })}>
+          {() => <EmptyState compact centered title="No matching workspaces" />}
+        </Show>
         <Row style={{ height: floatingLayout.hintsHeight, align: "center", justify: "center",
           gap: layout.inset, shrink: 0 }}>
           <PaletteHint keys={["↑", "↓"]} label="Navigate" />
@@ -542,7 +506,7 @@ function WorkspaceSwitcherBody(): Element {
           <PaletteHint keys={["Esc"]} label="Close" onPress={closePalette} />
         </Row>
       </Column>
-    </Box>
+    </PaletteModal>
   );
 }
 

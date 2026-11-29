@@ -796,17 +796,10 @@ const launcherLayout = {
   gutter: spacing.unit * 4,
   rowInset: spacing.unit * 2,
   footerHeight: spacing.toolbar,
-  headingHeight: spacing.control,
   rowHeight: spacing.toolbar,
   rowGap: spacing.unit,
-  sectionGap: spacing.unit * 2,
-  recentGap: spacing.unit * 2,
-  recentHeight: spacing.toolbar + spacing.unit,
-  recentCardMin: 180,
-  recentColumns: 3,
   recentLimit: 6,
   narrowHintsAt: 520,
-  scrollGutter: editorLayout.scrollbarWidth + editorLayout.scrollbarInset + spacing.unit,
   icon: 16,
   layer: 2200,
 };
@@ -835,22 +828,27 @@ const floatingLayout = {
   surfaceAlpha: 0.72,
 };
 
-// Workspace switcher: a wheel whose selected row stays at the vertical centre while the list
-// slides under it; rows dim and shrink with their distance from the centre.
+// Workspace switcher: a `WheelList` (wheelPickerLayout) in a centred card, with a search field above.
 const workspaceSwitcherLayout = {
   width: 520,
   inset: spacing.unit * 4,
   gap: spacing.unit * 2,
-  // Overflow beyond this wheel viewport is clipped, not allowed to overlap the field or hints.
-  wheelHeight: spacing.toolbar * 5,
   searchHeight: spacing.controlLg,
   rowHeight: spacing.controlLg + spacing.unit * 2,
   rowGap: spacing.unit,
-  // Rows beyond this distance from the centre are not drawn.
-  visibleRows: 4,
-  opacityStep: 0.28,
-  scaleStep: 0.06,
-  minScale: 0.82,
+};
+
+// List pickers (`WheelList` in app/palette.tsx): the rows wrap around a cylinder under a fixed
+// highlight line at the centre of the viewport, as on an iOS date picker.
+const wheelPickerLayout = {
+  // Angle between neighbouring rows, in radians (20°). The cylinder radius is pitch / anglePerRow.
+  anglePerRow: (20 * Math.PI) / 180,
+  // Horizontal foreshortening at the edges: scaleX = 1 − (1 − cos θ) · depth.
+  depth: 0.12,
+  // opacity = cos θ ^ fadePower: rows fade out toward the top and bottom edges.
+  fadePower: 2,
+  // Viewport height: about five rows visible. Rows turned 90° or more are hidden.
+  height: spacing.toolbar * 5,
 };
 
 // "Workspace 2 / 6 · name" pill shown at the bottom after a workspace switch.
@@ -871,6 +869,16 @@ const overviewFilterLayout = {
   // Windows that do not match the filter stay in place, dimmed.
   dimOpacity: 0.22,
   layer: 40,
+};
+
+// The trailing empty workspace in the overview: a dashed card with a plus (dash and gap along the
+// outline, stroke thickness, all at the overview zoom's on-screen size).
+const overviewAddLayout = {
+  dash: spacing.unit * 3,
+  gap: spacing.unit * 2,
+  stroke: spacing.unit / 2,
+  glyph: spacing.unit * 6,
+  opacity: 0.6,
 };
 
 const treeLayout = {
@@ -1120,6 +1128,9 @@ const niriMotion = {
   window: { stiffness: 800, damping: 56.6 },
   workspace: { stiffness: 1000, damping: 63.2 },
   overlay: { stiffness: 420, damping: 28 },
+  // List-picker wheel (`wheelPickerLayout`): fast, slightly underdamped (ζ ≈ 0.91), so held arrow
+  // keys glide and a retarget keeps its velocity.
+  wheel: { stiffness: 700, damping: 48 },
 };
 
 // Approximate settle time of the window spring (niri ends it at -ln(ε)/ω = 9.21/√800 s, ε 1e-4).

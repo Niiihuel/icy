@@ -104,6 +104,7 @@ function SettingsCard(props: {
           background: chromeTint(palette().sidebarBg, glassChrome.surfaceAlpha),
           edge: palette().border,
           edgeWidth: spacing.hairline,
+          shadows: [shadows.card],
         })}
       >
         {props.children}

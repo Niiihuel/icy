@@ -5528,3 +5528,219 @@ fn terminal_span_updates_after_dynamic_mount_do_not_loop_in_for() {
         sent_screens = Some(screens);
     }
 }
+
+fn overlay_scales_with_fade(host: &mut Host, label: &str, expect_overscale: bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        host.poll();
+        let rendered = host.frame(640., 800., 1., 4096);
+        assert!(host.dev_error().is_none(), "{:?}", host.dev_error());
+        let mut layers = Vec::new();
+        for item in &rendered.items {
+            match item {
+                Item::PushLayer { opacity, .. } => layers.push(*opacity),
+                Item::PopLayer => {
+                    layers.pop();
+                }
+                Item::Text { text, zoom, .. }
+                    if text == label
+                        && layers.iter().any(|o| *o > 0. && *o < 1.)
+                        && if expect_overscale { *zoom > 1.01 } else { *zoom < 0.99 } =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn canvas_first_launcher_palette_uses_scrim_and_overscale_motion() {
+    let (tx, rx) = mpsc::channel::<Value>();
+    let mut host = Host::with_request_handler(
+        format!(
+            r#"{APP}
+            viewportSize.value = [640, 800];
+            const appHandler = hostHandler;
+            onHost(message => {{
+                if (message.view === "testOpenLauncher") openPalette({{ mode: "launcher" }});
+                else appHandler?.(message);
+            }});
+            mount(() => Box({{ children: [SearchPalette()] }}));
+            "#
+        ),
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            tx.send(serde_json::from_str(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    frame(&mut host);
+    let _ = rx.try_iter().count();
+
+    host.push(json!({"view": "testOpenLauncher"}).to_string());
+    assert!(
+        overlay_scales_with_fade(&mut host, "Navigate", true),
+        "launcher palette must enter with fade and overscale"
+    );
+    let settled = frame(&mut host);
+    let backdrops: Vec<_> = settled
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        backdrops.iter().any(|(r, b)| *r == [0., 0., 640., 800.] && (*b - 24.).abs() < 0.1),
+        "expected full-viewport 24px scrim backdrop, got {backdrops:?}"
+    );
+    assert!(
+        backdrops.iter().any(|(r, b)| r[2] > 200. && r[2] < 640. && (*b - 16.).abs() < 0.1),
+        "expected floating glass card backdrop, got {backdrops:?}"
+    );
+    assert!(host.focused(), "launcher input must keep autofocus");
+    assert!(rx.try_iter().any(|r| r == json!({"type": "paletteKeys", "on": true})));
+
+    host.push(json!({"view": "modalKey", "data": "escape"}).to_string());
+    assert!(
+        overlay_scales_with_fade(&mut host, "Navigate", true),
+        "launcher palette must exit with fade and overscale"
+    );
+    assert!(text_top(&frame(&mut host), "Navigate").is_none());
+    assert!(!host.focused());
+    assert!(rx.try_iter().any(|r| r == json!({"type": "paletteKeys", "on": false})));
+}
+
+#[test]
+fn canvas_first_image_viewer_uses_scrim_and_overscale_motion() {
+    let (tx, rx) = mpsc::channel::<Value>();
+    let mut host = Host::with_request_handler(
+        format!(
+            r#"{APP}
+            viewportSize.value = [640, 800];
+            const appHandler = hostHandler;
+            onHost(message => {{
+                if (message.view === "testOpenImage") {{
+                    openImageViewer([{{ key: "", path: "demo.png" }}], 0);
+                }} else appHandler?.(message);
+            }});
+            mount(() => Box({{ children: [ImageViewerModal()] }}));
+            "#
+        ),
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            tx.send(serde_json::from_str(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    frame(&mut host);
+    let _ = rx.try_iter().count();
+
+    host.push(json!({"view": "testOpenImage"}).to_string());
+    assert!(
+        overlay_scales_with_fade(&mut host, "100%", true),
+        "image viewer toolbar must enter with fade and overscale"
+    );
+    let settled = frame(&mut host);
+    let backdrops: Vec<_> = settled
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        backdrops.iter().any(|(r, b)| *r == [0., 0., 640., 800.] && (*b - 24.).abs() < 0.1),
+        "expected full-viewport 24px scrim backdrop, got {backdrops:?}"
+    );
+    assert!(
+        backdrops.iter().any(|(r, b)| (r[2] - 420.).abs() < 1. && (*b - 16.).abs() < 0.1),
+        "expected floating glass toolbar backdrop, got {backdrops:?}"
+    );
+    assert!(rx.try_iter().any(|r| r == json!({"type": "modalKeys", "on": true})));
+
+    // Backdrop click dismisses with Canvas First exit motion.
+    updater_modal_click(&mut host, [8., 8.]);
+    assert!(
+        overlay_scales_with_fade(&mut host, "100%", true),
+        "image viewer toolbar must exit with fade and overscale"
+    );
+    assert!(text_top(&frame(&mut host), "100%").is_none());
+    assert!(rx.try_iter().any(|r| r == json!({"type": "modalKeys", "on": false})));
+}
+
+#[test]
+fn canvas_first_menu_panel_exits_with_smooth_fade_and_scale() {
+    let (tx, rx) = mpsc::channel::<Value>();
+    let mut host = Host::with_request_handler(
+        format!(
+            r#"{APP}
+            viewportSize.value = [640, 800];
+            const open = signal(false);
+            let anchorId;
+            onHost(message => {{
+                if (message.view === "toggleMenu") open.value = !!message.open;
+            }});
+            mount(() => Box({{
+                style: {{ padding: 40 }},
+                children: [
+                    Box({{
+                        ref: id => {{ anchorId = id; }},
+                        style: {{ width: 80, height: 28 }},
+                        children: [Text({{ children: "Anchor" }})]
+                    }}),
+                    MenuPanel({{
+                        open,
+                        anchor: () => anchorId,
+                        children: [
+                            MenuItem({{
+                                label: "Inspect option",
+                                onPress: () => {{
+                                    requestHost({{ type: "pickedOption" }});
+                                    open.value = false;
+                                }}
+                            }})
+                        ]
+                    }})
+                ]
+            }}));
+            "#
+        ),
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            tx.send(serde_json::from_str(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    frame(&mut host);
+
+    host.push(json!({"view": "toggleMenu", "open": true}).to_string());
+    assert!(
+        overlay_scales_with_fade(&mut host, "Inspect option", false),
+        "menu panel must enter with fade and scale"
+    );
+    let open_frame = frame(&mut host);
+    let item_point = updater_modal_label(&open_frame, "Inspect option");
+    updater_modal_click(&mut host, item_point);
+    assert!(
+        overlay_scales_with_fade(&mut host, "Inspect option", false),
+        "menu panel must exit with fade and scale"
+    );
+    assert!(text_top(&frame(&mut host), "Inspect option").is_none());
+    assert!(rx.try_iter().any(|r| r == json!({"type": "pickedOption"})));
+}

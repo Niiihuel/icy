@@ -197,14 +197,13 @@ function launcherEdge(sides: [number, number, number, number]) {
   return () => ({ edge: palette().border, edgeWidth: spacing.hairline, edgeSides: sides });
 }
 
-// The floating search bar every modal opens with, at the same height on screen.
+// The search bar at the top of a Canvas First palette card.
 function LauncherSearchBar(props: { children: Element | Element[] }): Element {
   const layout = launcherLayout;
   return (
     <Row style={{ height: floatingLayout.searchHeight, padding: [0, layout.gutter, 0, layout.gutter],
       align: "center", gap: layout.rowInset, shrink: 0 }}
-      onPress={() => {}}
-      paint={() => ({ ...floatingSurface(true), ...menuMotion("top") })}>
+      paint={launcherEdge([0, 0, spacing.hairline, 0])}>
       {props.children}
     </Row>
   );
@@ -240,15 +239,12 @@ function PaletteBackdrop(props: { children: Element | Element[] }): Element {
         position: "fixed", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1],
         align: "center", padding: [floatingTop(), 0, 0, 0], layer: launcherLayout.layer,
       })}
-      onPress={closePalette}
-      paint={() => ({
-        background: withAlpha(palette().backdrop,
-          windowTransparency() > 0 ? glassChrome.scrimAlpha : floatingLayout.backdropDim),
-        backdropBlur: floatingLayout.backdropBlur, backdropSaturation: floatingLayout.saturation,
-        // The blur grows in and out with the dim, as in the reference video.
-        starting: { opacity: 0, backdropBlur: 0 }, exiting: { opacity: 0, backdropBlur: 0 },
-        transitions: [smoothTransition("opacity", motion.fast), smoothTransition("backdropBlur", motion.base)] })}
     >
+      <Box
+        style={() => ({ position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] })}
+        onPress={closePalette}
+        paint={canvasFirstScrimPaint}
+      />
       {props.children}
     </Column>
   );
@@ -356,7 +352,7 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
     : Math.min(floatingRoom(), layout.height,
       rows.value.reduce((sum, row) => sum + estimate(row), layout.rowInset * 2));
   const search = () => (
-    <Column style={{ gap: floatingLayout.gap }}>
+    <Column style={{ clip: true }} onPress={() => {}} paint={canvasFirstCardPaint}>
       <LauncherSearchBar>
         <Glyph name="search" size={layout.icon} color={() => palette().textMuted} />
         <TextInput autoFocus retainOnSubmit value={query.value}
@@ -375,9 +371,7 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
       {/* No right padding: the rows' gutter holds the scrollbar, so it sits against the panel edge. */}
       <Box style={() => ({ height: panelHeight(), minHeight: 0, padding: [0, 0, 0, layout.rowInset],
         clip: true })}
-        onPress={() => {}}
-        paint={() => ({ ...floatingSurface(true), ...menuMotion("top"),
-          transitions: [...menuMotion("top").transitions, smoothTransition("height", motion.fast)] })}>
+        paint={() => ({ transitions: [smoothTransition("height", motion.fast)] })}>
         <Dynamic value={() => rows.value.length > 0} style={{ grow: 1, minHeight: 0 }}>
           {(hasResults) => hasResults ? (
             <LazyRows items={() => rows.value} key={(row) => row.key} padding={[layout.rowInset, layout.rowInset]}
@@ -411,11 +405,13 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
           )}
         </Dynamic>
       </Box>
-      <PaletteHints>
+      <Row style={{ height: floatingLayout.hintsHeight + spacing.unit * 2, align: "center", justify: "center",
+        gap: launcherLayout.gutter, shrink: 0 }}
+        paint={launcherEdge([spacing.hairline, 0, 0, 0])}>
         <PaletteHint keys={["↑", "↓"]} label="Navigate" />
         <PaletteHint keys={["↵"]} label="Open" />
         <PaletteHint keys={["Esc"]} label="Close" onPress={closePalette} />
-      </PaletteHints>
+      </Row>
     </Column>
   );
   return (

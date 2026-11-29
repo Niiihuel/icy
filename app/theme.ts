@@ -1164,10 +1164,12 @@ function canvasFirstScrimPaint(): Paint {
   };
 }
 
-// Menu & popover entrance:
-// fade-in-0 zoom-in-95 slide-in-from-<side>-2 (8px), 200ms --ease-smooth.
+// Menu & popover entrance and exit:
+// fade-in-0 zoom-in-95 slide-in-from-<side>-2 (8px), 200ms --ease-smooth;
+// fade-out-0 zoom-out-96 on dismissal.
 function menuMotion(side: "top" | "bottom" | "left" | "right" = "bottom"): {
   starting: Starting;
+  exiting: Starting;
   transitions: Transition[];
 } {
   const starting: Starting =
@@ -1180,6 +1182,7 @@ function menuMotion(side: "top" | "bottom" | "left" | "right" = "bottom"): {
           : { opacity: 0, scale: 0.95, y: -8 };
   return {
     starting,
+    exiting: { opacity: 0, scale: 0.96 },
     transitions: [
       smoothTransition("opacity", motion.base),
       smoothTransition("scale", motion.base),

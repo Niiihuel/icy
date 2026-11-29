@@ -364,7 +364,7 @@ function LauncherFolders(props: { cwd: string; target: LauncherTarget; back: () 
   };
 
   return (
-    <Column style={{ grow: 1, minHeight: 0, gap: floatingLayout.gap }}>
+    <Column style={{ grow: 1, minHeight: 0, clip: true }} onPress={() => {}} paint={canvasFirstCardPaint}>
       <LauncherSearchBar>
         {props.canGoBack ? <IconButton icon="arrow-left" label="Back to launcher" side="bottom"
           layer={launcherLayout.layer + 2} size="sm" onPress={props.back} /> :
@@ -388,9 +388,6 @@ function LauncherFolders(props: { cwd: string; target: LauncherTarget; back: () 
         <IconButton icon="home" label="Home folder" side="bottom" layer={launcherLayout.layer + 2} size="sm"
           onPress={() => goTo(launcherHome || "~")} />
       </LauncherSearchBar>
-      {/* Folders and the confirm bar share one floating panel under the search bar. */}
-      <Column style={{ grow: 1, minHeight: 0, clip: true }} onPress={() => {}}
-        paint={() => ({ ...floatingSurface(true), ...menuMotion("top") })}>
       <Row style={{ grow: 1, minHeight: 0 }}>
         <Show when={() => launcherWidth() >= layout.compactAt} style={{ shrink: 0 }}>
           {placesColumn}
@@ -432,7 +429,6 @@ function LauncherFolders(props: { cwd: string; target: LauncherTarget; back: () 
         <KbdKey label="↵" />
         <PrimaryButton label={actionLabel} onPress={() => choose()} />
       </LauncherFooter>
-      </Column>
     </Column>
   );
 }

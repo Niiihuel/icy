@@ -108,16 +108,12 @@ function ImageViewerModal(): Element {
             height: viewportSize.value[1],
             layer: 2200,
           })}
-          paint={() => ({
-            ...modalScrim(),
-            starting: { opacity: 0 },
-            transitions: [smoothTransition("opacity", motion.base)],
-          })}
         >
           {/* Click on the backdrop closes; the image and toolbar stop the press. */}
           <Box
             style={() => ({ position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] })}
             onPress={closeImageViewer}
+            paint={canvasFirstScrimPaint}
           />
 
           {/* Toolbar */}
@@ -133,14 +129,7 @@ function ImageViewerModal(): Element {
               gap: 2,
             })}
             onPress={() => {}}
-            paint={() => ({
-              radius: radii.xl,
-              background: chromeTint(palette().appBg, glassChrome.surfaceAlpha),
-              edge: palette().border,
-              edgeWidth: spacing.hairline,
-              shadows: [shadows.menu, shadows.menuTight],
-              ...menuMotion("top"),
-            })}
+            paint={canvasFirstCardPaint}
           >
             <Text
               style={{ grow: 1 }}
@@ -191,13 +180,16 @@ function ImageViewerModal(): Element {
             paint={() => ({
               radius: radii.md,
               shadows: [shadows.modal],
-              starting: { opacity: 0, scale: 0.96 },
+              opacity: 1,
+              scale: 1,
+              starting: { opacity: 0, scale: 1.08 },
+              exiting: { opacity: 0, scale: 1.05 },
               transitions: [
                 springTransition("left"),
                 springTransition("width"),
                 springTransition("height"),
                 smoothTransition("opacity", motion.base),
-                smoothTransition("scale", motion.base),
+                smoothTransition("scale", motion.enter),
               ],
             })}
           >

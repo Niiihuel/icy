@@ -90,6 +90,7 @@ Capas (`z-index`): sticky `1..3`, resizers `5`, popovers/drawers `66..70`, modal
 
 - **Duraciones:** `fast: 150ms`, `base: 200ms`, `enter: 240ms`, `enterSlow: 280ms`, `panel: 300ms`.
 - **Curvas:** `--ease-smooth: cubic-bezier(.16, 1, .3, 1)`, `--ease-out: cubic-bezier(0, 0, .2, 1)`, `--ease-in-out: cubic-bezier(.4, 0, .2, 1)`, `--ease-in: cubic-bezier(.4, 0, 1, 1)`.
+- **Resortes físicos (`niriMotion`):** `window: { stiffness: 800, damping: 56.6 }` para movimiento de ventanas, vistas, resize y overview (críticamente amortiguado, como niri); `workspace: { stiffness: 1000, damping: 63.2 }` para el cambio de workspace (críticamente amortiguado); `overlay: { stiffness: 420, damping: 28 }` para la escala de paletas, modales y menús (ζ ≈ 0.68, ~5 % de rebote). Se aplican como `spring` de la transición; el motor ignora `duration` y la curva, y al reorientarse conserva posición y velocidad. `SPRING_MS: 326` es solo el tiempo de asentamiento aproximado del resorte de ventana, para timers.
 - **Caret de la terminal (`terminalCaretMotion`):** el caret se desliza a la celda nueva en `glide: 80ms` con `easeSmooth`. Una estela de `trail: 160ms` con opacidad `trailOpacity: 0.35` queda por debajo y lo alcanza después, así un salto deja rastro sin frenar la escritura. Se mueve con `paint.x`/`paint.y` porque JSNIR no anima `top`.
 
 ---
@@ -228,7 +229,7 @@ rsvg-convert -w 256 -h 256 assets/icons/icy.svg |
 - Todos los atajos son editables en Settings › Layout & Shortcuts (ver abajo).
 
 ### Movimiento tipo compositor (resortes)
-- `springTransition(property)` en `theme.ts` (`560ms`, `easing: "spring"`) es el único resorte de layout: ancho del sidebar (rail `52px` ↔ `224px`, contenedor recortado que revela el contenido) y `left`/`width`/`height` de columnas y panes del tiling. El área del tiling usa el ancho **destino** (ventana − sidebar − margen), así columnas y sidebar se asientan juntos en el mismo resorte.
+- `springTransition(property)` en `theme.ts` (resorte `niriMotion.window`, `spring` físico de JSNIR) es el único resorte de layout: ancho del sidebar (rail `52px` ↔ `224px`, contenedor recortado que revela el contenido) y `left`/`width`/`height` de columnas y panes del tiling. El área del tiling usa el ancho **destino** (ventana − sidebar − margen), así columnas y sidebar se asientan juntos en el mismo resorte.
 - Animaciones de niri que no salen del layout: `window-open` (fade + escala `0.92 → 1`, `150ms` `easeSmooth`) en columnas y panes nuevos; `window-close` (la ventana real, vía `paint.exiting`, se desvanece y escala a `0.94`); `workspace-switch` (desplazamiento vertical de un alto completo del área en 240 ms, con el contenido real de ambos workspaces). Las esquinas de la card animan `radius` con el mismo resorte al entrar o salir de fullscreen. Tokens en `tilingMotion`.
 - Terminal sin su primer frame (sesión recién creada o pane recién montado): en lugar de texto, un *skeleton* de siete líneas de `8px` (anchos fijos entre el `28%` y el `84%` de la grilla, color `kbdBg`, radio `xs`) que pulsa con `skeletonMotion` y se desvanece al llegar el frame. Una sesión terminada muestra «Terminal exited» con **New session**.
 - Terminal desplazado al historial: barra inferior con "N lines up in the history" y **Jump to latest**; aparece con un fade-up y se va al volver al final.

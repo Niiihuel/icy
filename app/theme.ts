@@ -1108,34 +1108,35 @@ const tilingMotion = {
   overviewZoom: 0.5,
 };
 
-// niri's springs (niri-config animations.rs defaults, src/animation/spring.rs): damping ratio 1
-// (critically damped, no bounce), mass 1, ε 1e-4; niri ends them at -ln(ε)/ω = 9.21/√stiffness:
-// 326 ms at stiffness 800 (window and view movement, resize, overview), 291 ms at 1000 (workspace
-// switch). JSNIR transitions take a duration + curve, so the normalised curve
-// 1 - (1 + ωt)·e^(-ωt) is fitted as a cubic-bezier (max error 2%, never overshoots). Like niri's
-// keyboard path, a retarget restarts from the on-screen value at zero velocity.
+// Physical springs (JSNIR `spring`, engine 958da66) with mass 1. window and workspace are niri's
+// critically damped springs (damping = 2·√stiffness, no bounce; niri animations.rs defaults:
+// stiffness 800 for window and view movement, 1000 for the workspace switch). overlay is icy's own
+// slightly underdamped spring (ζ ≈ 0.68, ~5% overshoot) for palettes, modals and menus.
+// A retarget keeps position and velocity; `duration`/`easing`/`bezier` are ignored with a spring.
 const niriMotion = {
-  curve: [0.29, 0.483, 0.032, 1] as [number, number, number, number],
-  workspaceMs: 291,
-  windowMs: 326,
+  window: { stiffness: 800, damping: 56.6 },
+  workspace: { stiffness: 1000, damping: 63.2 },
+  overlay: { stiffness: 420, damping: 28 },
 };
+
+// Approximate settle time of the window spring (niri ends it at -ln(ε)/ω = 9.21/√800 s, ε 1e-4).
+// A timer estimate only: the engine integrates the spring itself.
+const SPRING_MS = 326;
 
 // Compositor spring shared by the sidebar, the right panel and tiled columns, so every layout change
 // (collapse, open, resize, niri scroll) settles with the same physics.
-const SPRING_MS = niriMotion.windowMs;
 
 const sidebarMotion = {
   // Shorter than the width spring: the old content is gone before the rail settles.
   fade: motion.enter,
 };
 
-function springTransition(property: Property, duration = SPRING_MS): Transition {
-  return { property, duration, easing: "bezier", bezier: niriMotion.curve };
+function springTransition(property: Property, spring: { stiffness: number; damping: number } = niriMotion.window): Transition {
+  return { property, duration: SPRING_MS, spring };
 }
 
 function workspaceTransition(property: Property): Transition {
-  // niri's workspace-switch spring: stiffness 1000, critically damped.
-  return springTransition(property, niriMotion.workspaceMs);
+  return springTransition(property, niriMotion.workspace);
 }
 
 function smoothTransition(property: Property, duration = motion.base): Transition {
@@ -1182,7 +1183,7 @@ function canvasFirstCardPaint(): Paint {
     ...floatingSurface(true), opacity: 1, scale: 1,
     starting: { opacity: 0, scale: canvasFirstOverlay.enterScale },
     exiting: { opacity: 0, scale: canvasFirstOverlay.exitScale },
-    transitions: [smoothTransition("opacity", motion.base), smoothTransition("scale", motion.enter)],
+    transitions: [smoothTransition("opacity", motion.base), springTransition("scale", niriMotion.overlay)],
   };
 }
 
@@ -1216,7 +1217,7 @@ function menuMotion(side: "top" | "bottom" | "left" | "right" = "bottom"): {
     exiting: { opacity: 0, scale: 0.96 },
     transitions: [
       smoothTransition("opacity", motion.base),
-      smoothTransition("scale", motion.base),
+      springTransition("scale", niriMotion.overlay),
       smoothTransition("x", motion.base),
       smoothTransition("y", motion.base),
     ],
@@ -1233,7 +1234,7 @@ function dialogMotion(): {
     starting: { opacity: 0, scale: 0.98, y: 8 },
     transitions: [
       smoothTransition("opacity", motion.panel),
-      smoothTransition("scale", motion.panel),
+      springTransition("scale", niriMotion.overlay),
       smoothTransition("y", motion.panel),
     ],
   };

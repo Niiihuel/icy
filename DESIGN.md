@@ -90,6 +90,7 @@ Capas (`z-index`): sticky `1..3`, resizers `5`, popovers/drawers `66..70`, modal
 
 - **Duraciones:** `fast: 150ms`, `base: 200ms`, `enter: 240ms`, `enterSlow: 280ms`, `panel: 300ms`.
 - **Curvas:** `--ease-smooth: cubic-bezier(.16, 1, .3, 1)`, `--ease-out: cubic-bezier(0, 0, .2, 1)`, `--ease-in-out: cubic-bezier(.4, 0, .2, 1)`, `--ease-in: cubic-bezier(.4, 0, 1, 1)`.
+- **Caret de la terminal (`terminalCaretMotion`):** el caret se desliza a la celda nueva en `glide: 80ms` con `easeSmooth`. Una estela de `trail: 160ms` con opacidad `trailOpacity: 0.35` queda por debajo y lo alcanza después, así un salto deja rastro sin frenar la escritura. Se mueve con `paint.x`/`paint.y` porque JSNIR no anima `top`.
 
 ---
 

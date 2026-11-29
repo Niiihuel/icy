@@ -643,6 +643,13 @@ const terminalGridLayout = {
   settleDelay: 40,
 };
 
+// Terminal caret: glides to each new cell (glide); a fainter trail (trailOpacity) catches up more slowly (trail).
+const terminalCaretMotion = {
+  glide: 80,
+  trail: 160,
+  trailOpacity: 0.35,
+};
+
 // Loading placeholders for a terminal or browser before its first frame.
 const skeletonMotion = {
   pulse: 900,

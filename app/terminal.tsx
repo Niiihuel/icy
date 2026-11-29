@@ -265,6 +265,12 @@ function TerminalPane(props: {
   // Silica terminal card: rounded card per pane, 30px header naming what runs (CLI icon + title)
   // with maximize / close on hover (stacking lives in the ⋮ menu, its shortcut and drag); the
   // focused card gets a brighter ring instead of a coloured border.
+  const caretShown = () => props.focused() && sessionMeta()?.alive === true && screen().cursorVisible;
+  // Paint x/y rather than left/top: JSNIR animates the x/y transitions, and has none for top.
+  const caretPoint = () => ({
+    x: terminalGridLayout.left + screen().cursorCol * terminalCellWidth(),
+    y: terminalGridLayout.top + screen().cursorRow * terminalCellHeight() + terminalFontSize.value * terminalGridLayout.caretInset,
+  });
   return (
     <PaneFrame
       focused={props.focused}
@@ -513,15 +519,23 @@ function TerminalPane(props: {
           );
         }}
       </For>
-      <Show when={() => props.focused() && sessionMeta()?.alive === true && screen().cursorVisible}
-        style={{ position: "absolute", left: 0, top: 0 }}>
-        {() => <Box style={() => ({
-          position: "absolute",
-          left: terminalGridLayout.left + screen().cursorCol * terminalCellWidth(),
-          top: terminalGridLayout.top + screen().cursorRow * terminalCellHeight() + terminalFontSize.value * terminalGridLayout.caretInset,
-          width: spacing.unit / 2,
-          height: terminalFontSize.value,
-        })} paint={() => ({ background: palette().textPrimary })} />}
+      {/* The trail is drawn first, so it sits under the caret and lags behind it on jumps. */}
+      <Show when={caretShown} style={{ position: "absolute", left: 0, top: 0 }}>
+        {() => <Box style={{ position: "absolute", left: 0, top: 0, width: spacing.unit / 2, height: terminalFontSize.value }}
+          paint={() => ({
+            ...caretPoint(),
+            background: palette().textPrimary,
+            opacity: terminalCaretMotion.trailOpacity,
+            transitions: [smoothTransition("x", terminalCaretMotion.trail), smoothTransition("y", terminalCaretMotion.trail)],
+          })} />}
+      </Show>
+      <Show when={caretShown} style={{ position: "absolute", left: 0, top: 0 }}>
+        {() => <Box style={{ position: "absolute", left: 0, top: 0, width: spacing.unit / 2, height: terminalFontSize.value }}
+          paint={() => ({
+            ...caretPoint(),
+            background: palette().textPrimary,
+            transitions: [smoothTransition("x", terminalCaretMotion.glide), smoothTransition("y", terminalCaretMotion.glide)],
+          })} />}
       </Show>
       <TerminalImages images={() => screen().images ?? []} />
 

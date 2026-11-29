@@ -3641,13 +3641,21 @@ fn browser_tile_opens_draws_frames_and_shows_errors() {
         .unwrap();
     install_fonts(&mut host);
     frame(&mut host);
-    // The page is opened once the body has its size (after the layout settle delay).
-    std::thread::sleep(Duration::from_millis(60));
-    frame(&mut host);
-    let open = rx
-        .try_iter()
-        .find(|r| r["type"] == "browser" && r["op"] == "open")
-        .expect("page opened");
+    // The page opens once the body has its size, after the layout settle delay. Poll with a deadline
+    // instead of racing a fixed sleep, which flaked whenever the full suite loaded the machine.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let open = loop {
+        host.poll();
+        frame(&mut host);
+        if let Some(open) = rx
+            .try_iter()
+            .find(|r| r["type"] == "browser" && r["op"] == "open")
+        {
+            break open;
+        }
+        assert!(Instant::now() < deadline, "page opened");
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert_eq!(open["id"], 7);
     assert_eq!(open["url"], "http://localhost:3000");
     assert!(open["width"].as_f64().unwrap() > 0. && open["height"].as_f64().unwrap() > 0.);

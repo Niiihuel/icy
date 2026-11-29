@@ -21,6 +21,19 @@ TS, dentro de `transitions` de un `paint`:
 
 Contrato binario: `Transition` gana `spring: Option<[f32; 5]>` (`stiffness, damping, mass, velocity, restDelta`), codificado igual que `bezier`. `Easing` no cambia, así que no rompe código existente.
 
+### Equivalencia con GPUI (Zed 1.0)
+
+La semántica es la de `AnimationExt::with_spring` / `SpringAnimation` de GPUI, llevada al modelo declarativo de JSNIR:
+
+| GPUI | JSNIR |
+|---|---|
+| `SpringAnimation { config, target, .. }` | `transitions: [{ property, spring: { stiffness, damping, mass } }]`; el objetivo es el valor actual de la propiedad en `paint` |
+| "The element ID preserves position and velocity across target changes" | El canal `(id, property)` de `Motion` conserva valor y velocidad al cambiar de objetivo |
+| "A newly mounted spring starts at its target unless configured with `SpringAnimation::from`" | Un nodo nuevo no anima, salvo que declare `starting` (el `from`); `spring.velocity` es la velocidad inicial de ese arranque |
+| `App::reduce_motion` | `reduced` de `Motion` |
+
+Al mantener la misma semántica, los valores de rigidez y amortiguación que usa Zed se pueden copiar tal cual.
+
 ## Semántica
 
 1. **Solución analítica, no integración por frame.** Con desplazamiento inicial `x0 = from - to` y velocidad `v0`, `x(t)` es la forma cerrada del oscilador amortiguado: subamortiguado, críticamente amortiguado y sobreamortiguado. Así el resultado no depende de los fps, como el `Spring` de niri. La velocidad `v(t)` es la derivada analítica.

@@ -65,7 +65,6 @@ const DEFAULT_COLS: u16 = 120;
 const DEFAULT_ROWS: u16 = 38;
 // Only the newest foreground document may navigate the preview window.
 static VIEWER_GENERATION: AtomicU64 = AtomicU64::new(0);
-const SCREEN_FRAME_MIN_INTERVAL: Duration = Duration::from_millis(16);
 const SESSION_STATUS_INTERVAL: Duration = Duration::from_millis(250);
 /// How often the sidebar usage meters rescan local transcripts.
 const CLI_USAGE_REFRESH: Duration = Duration::from_secs(120);
@@ -656,6 +655,7 @@ enum BridgeEvent {
         text: String,
     },
     ScaleChanged(f32),
+    RefreshRateChanged(u32),
     AvatarReady(PathBuf),
     ModalKey(&'static str),
     FileImage(FileImageResult),
@@ -3613,6 +3613,17 @@ fn handle_request(
     }
 }
 
+/// Minimum gap between terminal screen pushes: one frame of the monitor.
+/// Unknown (0) rates fall back to 60 Hz; the clamp keeps a bogus value from busy-looping.
+fn screen_frame_interval(refresh_hz: u32) -> Duration {
+    let hz = if refresh_hz == 0 {
+        60
+    } else {
+        refresh_hz.clamp(30, 500)
+    };
+    Duration::from_secs(1) / hz
+}
+
 fn run_bridge(
     pusher: Pusher,
     rx: mpsc::Receiver<BridgeEvent>,
@@ -3621,7 +3632,8 @@ fn run_bridge(
     usage_scan: Arc<UsageScan>,
 ) {
     let mut cli_usage: Vec<CliUsage> = Vec::new();
-    let mut last_screen_push = Instant::now() - SCREEN_FRAME_MIN_INTERVAL;
+    let mut screen_interval = screen_frame_interval(60);
+    let mut last_screen_push = Instant::now() - screen_interval;
     let mut current_scale = 1.0_f32;
     let mut graph_pictures = std::collections::HashSet::new();
     // Icon overrides of the active theme currently pushed over the built-in glyphs.
@@ -3653,8 +3665,8 @@ fn run_bridge(
         let update_deadline = update_can_check
             .then(|| update_schedule.deadline())
             .flatten();
-        let screen_deadline = (screen_dirty && pending_frame.is_none())
-            .then_some(last_screen_push + SCREEN_FRAME_MIN_INTERVAL);
+        let screen_deadline =
+            (screen_dirty && pending_frame.is_none()).then_some(last_screen_push + screen_interval);
         let deadline = sync_deadline
             .into_iter()
             .chain(status_deadline)
@@ -3768,6 +3780,7 @@ fn run_bridge(
             }
             BridgeEvent::PushNotice { kind, text } => pending_notice = Some((kind, text)),
             BridgeEvent::ScaleChanged(scale) => pending_scale = Some(scale),
+            BridgeEvent::RefreshRateChanged(hz) => screen_interval = screen_frame_interval(hz),
             BridgeEvent::ModalKey(action) => pending_modal.push(action),
             BridgeEvent::FileImage(result) => pending_file_images.push(result),
             BridgeEvent::CodePreview(preview) => pending_code_previews.push(preview),
@@ -4119,9 +4132,7 @@ fn run_bridge(
         screen_dirty |= need_screen;
         // A delta depends on the previously received rows. While one is queued, accumulate
         // PTY changes and send a single update from the latest snapshot once the UI has caught up.
-        if screen_dirty
-            && pending_frame.is_none()
-            && last_screen_push.elapsed() >= SCREEN_FRAME_MIN_INTERVAL
+        if screen_dirty && pending_frame.is_none() && last_screen_push.elapsed() >= screen_interval
         {
             screen_dirty = false;
             let (handles, context, all_sessions) = {
@@ -4508,10 +4519,14 @@ fn main() -> ExitCode {
 
     let bridge_manager = Arc::clone(&manager);
     let scale_tx = tx.clone();
+    let refresh_tx = tx.clone();
     let initial_config = manager.lock().unwrap().config.clone();
     let result = window::open_with(host, "icy", [1280, 800], &initial_config, hooks, |pusher| {
         pusher.on_scale(move |scale| {
             let _ = scale_tx.send(BridgeEvent::ScaleChanged(scale));
+        });
+        pusher.on_refresh_rate(move |hz| {
+            let _ = refresh_tx.send(BridgeEvent::RefreshRateChanged(hz));
         });
         std::thread::Builder::new()
             .name("icy-ui-bridge".into())
@@ -4545,6 +4560,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_frame_interval_follows_monitor_and_clamps() {
+        assert_eq!(screen_frame_interval(120), Duration::from_secs(1) / 120);
+        assert_eq!(screen_frame_interval(0), Duration::from_secs(1) / 60);
+        assert_eq!(screen_frame_interval(10), Duration::from_secs(1) / 30);
+        assert_eq!(screen_frame_interval(10_000), Duration::from_secs(1) / 500);
+    }
 
     fn sample_update_asset() -> updater::ReleaseAsset {
         updater::ReleaseAsset {

@@ -282,19 +282,33 @@ enum Message {
 }
 
 type ScaleCallback = Box<dyn Fn(f32) + Send>;
+type RefreshCallback = Box<dyn Fn(u32) + Send>;
+
+/// Monitor refresh rate in whole Hz, falling back to 60 when the monitor does not report one.
+fn monitor_refresh_hz(window: &winit::window::Window) -> u32 {
+    window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .map(|mhz| (mhz + 500) / 1000)
+        .unwrap_or(60)
+}
 
 struct Shared {
     scale: AtomicU32,
+    refresh_hz: AtomicU32,
     focused: AtomicBool,
     on_scale: Mutex<Option<ScaleCallback>>,
+    on_refresh: Mutex<Option<RefreshCallback>>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
         Self {
             scale: AtomicU32::new(1f32.to_bits()),
+            refresh_hz: AtomicU32::new(60),
             focused: AtomicBool::new(true),
             on_scale: Mutex::new(None),
+            on_refresh: Mutex::new(None),
         }
     }
 }
@@ -310,6 +324,15 @@ impl Shared {
             on_scale(scale);
         }
     }
+
+    fn set_refresh_hz(&self, hz: u32) {
+        if self.refresh_hz.swap(hz, Ordering::Relaxed) == hz {
+            return;
+        }
+        if let Some(on_refresh) = self.on_refresh.lock().unwrap().as_ref() {
+            on_refresh(hz);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -322,6 +345,10 @@ pub struct Pusher {
 impl Pusher {
     pub fn on_scale(&self, f: impl Fn(f32) + Send + 'static) {
         *self.shared.on_scale.lock().unwrap() = Some(Box::new(f));
+    }
+
+    pub fn on_refresh_rate(&self, f: impl Fn(u32) + Send + 'static) {
+        *self.shared.on_refresh.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn focused(&self) -> bool {
@@ -532,6 +559,16 @@ impl AppWindow {
         self.shared.set_scale(scale);
         self.browsers.set_scale(scale);
         self.host.push(format!(r#"{{"jsnirScale":{scale}}}"#));
+    }
+
+    /// Re-reads the current monitor's refresh rate and fans it out to the browsers and the bridge.
+    fn sync_refresh_rate(&mut self) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let hz = monitor_refresh_hz(&surface.window);
+        self.browsers.set_refresh_rate(hz as i32);
+        self.shared.set_refresh_hz(hz);
     }
 
     fn sync_ime(&mut self) {
@@ -1380,12 +1417,6 @@ impl ApplicationHandler for AppWindow {
         match window {
             Ok((instance, surface)) => {
                 let scale = surface.window.scale_factor() as f32;
-                let refresh_hz = surface
-                    .window
-                    .current_monitor()
-                    .and_then(|m| m.refresh_rate_millihertz())
-                    .map(|mhz| ((mhz + 500) / 1000) as i32)
-                    .unwrap_or(60);
                 let phys = surface.window.inner_size();
                 self.shared
                     .focused
@@ -1395,7 +1426,7 @@ impl ApplicationHandler for AppWindow {
                 self.instance = Some(instance);
                 self.surface = Some(surface);
                 self.sync_window_transparency();
-                self.browsers.set_refresh_rate(refresh_hz);
+                self.sync_refresh_rate();
                 self.set_scale(scale);
                 self.notify_viewport(logical_w, logical_h);
                 self.sync_ime();
@@ -1421,8 +1452,10 @@ impl ApplicationHandler for AppWindow {
             WindowEvent::Resized(_) => self.resize(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.set_scale(scale_factor as f32);
+                self.sync_refresh_rate();
                 self.resize();
             }
+            WindowEvent::Moved(_) => self.sync_refresh_rate(),
             WindowEvent::RedrawRequested => self.redraw(events),
             WindowEvent::CursorMoved { position, .. } => self.cursor(Some(position)),
             WindowEvent::CursorLeft { .. } => self.cursor(None),

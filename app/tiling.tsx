@@ -899,12 +899,7 @@ function WindowThumbnail(props: { id: () => number; height: () => number; screen
       const start = spec.kind === "diff" ? Math.max(0, (doc?.diffFocus ?? 0) - Math.floor(lines / 3)) : 0;
       return (code ?? []).slice(start, start + lines).map((line, idx) => ({ idx, plain: line.text, spans: codeSpans(line) }));
     }
-    // A terminal shows its whole grid, scaled to the card (see `gridFont`), like niri's overview.
-    const all = terminalScreen()?.rows ?? [];
-    return all.map((row) => ({
-      ...row,
-      spans: row.spans.map((span) => ({ text: span.text, color: span.fg, background: span.bg })),
-    }));
+    return [];
   };
   return (
     <Column
@@ -921,7 +916,9 @@ function WindowThumbnail(props: { id: () => number; height: () => number; screen
       </Show>
       <Dynamic value={gridFont} style={{ minHeight: 0 }}>
         {(size) => {
-          const lineHeight = terminalScreen() ? terminalGridLayout.lineHeight : 1.25;
+          // A terminal shows its whole grid, scaled to the card (see `gridFont`), like niri's overview.
+          if (!tileOf(props.id())) return <TerminalThumbnail sessionId={props.id} size={size} screen={terminalScreen} />;
+          const lineHeight = 1.25;
           return (
             <For each={rows} key={(row) => row.idx}>
               {(row) => (

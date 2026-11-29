@@ -1718,6 +1718,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ttf-parser 0.21.1",
+ "unicode-width",
  "wgpu",
  "winit",
 ]

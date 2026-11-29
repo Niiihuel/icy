@@ -152,6 +152,38 @@ function TerminalCellRuns(props: {
   </Dynamic>;
 }
 
+// A terminal in a window card: the whole grid at the card's font size, with the overlay spans
+// (links, image tags, selection) painted over it, as in the pane.
+function TerminalThumbnail(props: { sessionId: () => number; size: number; screen: () => ScreenView | null }): Element {
+  const size = props.size;
+  const font = { family: fontFamilies.mono, size, lineHeight: terminalGridLayout.lineHeight };
+  const cellWidth = size * terminalGridLayout.advance;
+  const cellHeight = size * terminalGridLayout.lineHeight;
+  return <Box style={() => ({ width: (props.screen()?.cols ?? 0) * cellWidth, height: (props.screen()?.rowsCount ?? 0) * cellHeight })}>
+    <TextGrid
+      source={() => `term:${props.sessionId()}`}
+      cellWidth={cellWidth}
+      cellHeight={cellHeight}
+      font={font}
+      style={() => ({ position: "absolute", left: 0, top: 0, width: (props.screen()?.cols ?? 0) * cellWidth,
+        height: (props.screen()?.rowsCount ?? 0) * cellHeight })}
+    />
+    <For each={() => props.screen()?.rows ?? []} key={(row) => row.idx}>
+      {(row) => (
+        <For each={() => row().spans} key={(span) => span.col}>
+          {(span) => (
+            <Box style={() => ({ position: "absolute", left: span().col * cellWidth, top: row().idx * cellHeight,
+              width: span().cells * cellWidth, height: cellHeight })}
+              paint={() => ({ background: span().bg })}>
+              <Text font={font} paint={() => ({ color: span().fg })}>{() => span().text.trimEnd()}</Text>
+            </Box>
+          )}
+        </For>
+      )}
+    </For>
+  </Box>;
+}
+
 function TerminalPane(props: {
   sessionId: () => number;
   focused: () => boolean;
@@ -480,10 +512,6 @@ function TerminalPane(props: {
               })}
             >
               <TerminalCellRuns row={row} onLinkHover={hasLinks ? linkHover : undefined} onLinkPress={openRowLink} />
-              <Show when={() => row().spans.length === 0 && !!row().plain}>
-                {() => <Text lines={1} font={{ family: fontFamilies.mono, size: terminalFontSize.value,
-                  lineHeight: terminalGridLayout.lineHeight }}>{() => row().plain}</Text>}
-              </Show>
               {hasLinks && <Popover open={hovered} anchor={() => pointed.value?.anchor ?? rowId} side="top" align="start" layer={codePreviewLayout.layer}>
                 <Dynamic value={() => (imageLink() ? "image" : codeLink() ? "code" : urlLink() ? "url" : "")}>
                   {(kind) =>
@@ -519,6 +547,19 @@ function TerminalPane(props: {
           );
         }}
       </For>
+      {/* Every row's plain cells, drawn by one TextGrid fed from Rust (`terminal_grid`). It paints
+          over the row overlays, which leave those cells blank, and under the caret. */}
+      <Dynamic value={() => terminalFontSize.value} style={{ position: "absolute", left: 0, top: 0 }}>
+        {(size) => <TextGrid
+          source={() => `term:${props.sessionId()}`}
+          cellWidth={size * terminalGridLayout.advance}
+          cellHeight={size * terminalGridLayout.lineHeight}
+          font={{ family: fontFamilies.mono, size, lineHeight: terminalGridLayout.lineHeight }}
+          style={() => ({ position: "absolute", left: terminalGridLayout.left, top: terminalGridLayout.top,
+            width: screen().cols * size * terminalGridLayout.advance,
+            height: screen().rowsCount * size * terminalGridLayout.lineHeight })}
+        />}
+      </Dynamic>
       {/* The trail is drawn first, so it sits under the caret and lags behind it on jumps. */}
       <Show when={caretShown} style={{ position: "absolute", left: 0, top: 0 }}>
         {() => <Box style={{ position: "absolute", left: 0, top: 0, width: spacing.unit / 2, height: terminalFontSize.value }}

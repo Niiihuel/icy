@@ -75,9 +75,11 @@ El workspace de Cargo se divide en dos crates con responsabilidades desacopladas
 ```mermaid
 flowchart LR
     PTY["PTY (portable-pty / ConPTY)"] -->|"bytes crudos"| VT["VtEngine (AlacrittyVt)"]
-    VT -->|"snapshot()"| Bridge["Hilo puente (<= 60 Hz) + links::detect"]
-    Bridge -->|"Pusher::push JSON"| QuickJS["JSNIR Host / QuickJS (app/*.tsx)"]
-    QuickJS -->|"Taffy + cosmic-text + wgpu"| GPU["Ventana nativa"]
+    VT -->|"snapshot()"| Bridge["Hilo puente (<= 60 Hz) + links::detect + split de filas"]
+    Bridge -->|"grid_size / grid_rows (celdas planas)"| Grid["TextGrid del Host (atlas de glifos)"]
+    Bridge -->|"Pusher::push JSON (solapes, cursor, banner)"| QuickJS["JSNIR Host / QuickJS (app/*.tsx)"]
+    Grid -->|"wgpu"| GPU["Ventana nativa"]
+    QuickJS -->|"Taffy + cosmic-text + wgpu"| GPU
     QuickJS -->|"jsnirRequest(input / key / open)"| Req["Request Handler (main.rs)"]
     Req -->|"write()"| PTY
     Req -->|"links::resolve + fs::read"| Viewer["Visor de archivo"]
@@ -114,7 +116,7 @@ Durante el diseño se verificó el contrato real en `Jurui/app/jsnir.d.ts` y `Ju
 1. **Sin eventos crudos de teclado en TSX:** `app/jsnir.d.ts` solo expone eventos de `input` (`onSubmit`, `onChange`) y `backends/gpu/src/app.rs` únicamente reenvía `Escape` cuando no hay foco en un campo. Falta `onKeyDown` en `Box` para enviar teclas crudas (`Ctrl+C`, `Tab`, flechas, atajos) directamente al PTY sin depender del composer ni de botones.
 2. **Una sola ventana por proceso (`open_with`):** la API actual de `jsnir-gpu` abre una única ventana. Abrir editores o previews en ventanas flotantes separadas requiere soporte multi-ventana en `AppWindow`.
 3. **Sin embedding de WebView (`wry`):** no existe un tipo de nodo o handle de superficie hija para incrustar WebView2/WebKitGTK dentro de un layout JSNIR.
-4. **Grilla de terminal por celdas:** JSNIR posiciona los segmentos por las columnas que proporciona el VT, no por el avance del texto compuesto. Fondo, cursor y selección comparten la misma geometría. La PTY recibe las filas y columnas que entran en la grilla medida tras el layout; la estimación del host solo sirve antes de medir. Para TUIs de frecuencia muy alta, queda evaluar rasterizar la grilla directamente en Rust.
+4. **Grilla de terminal por celdas:** el texto plano de cada fila va a un `TextGrid` de JSNIR alimentado desde Rust. `terminal_grid::split_row` convierte los spans planos en celdas (una por carácter, o una celda ancha con su espaciador). `window.rs` envía solo las filas cuyo payload cambió (`terminal_grid::screen_commands`, con `grid_size` al cambiar el tamaño y `grid_rows` por fila), y `remove_grid` al dejar de mostrarse una sesión. El JSON de cada frame lleva los solapes que TSX pinta encima de celdas vacías: enlaces, etiquetas de imagen y selección. El cursor, las imágenes y el banner del historial siguen siendo nodos TSX. Las celdas del grid y el JSON viajan por canales distintos, así que una fila puede verse un frame antes que su solape. El `TextGrid` dibuja la negrita con peso 700 y icy usa 600 (`terminalGridLayout.boldWeight`) hasta que el motor exponga el peso. Fondo, cursor y selección comparten la geometría de celdas. La PTY recibe las filas y columnas que entran en la grilla medida tras el layout; la estimación del host solo sirve antes de medir.
 5. **Spans individuales sin `onPress`:** `Span` en `app/jsnir.d.ts` no admite callback propio; hoy la fila (`Box`) dispara el primer enlace detectado y una barra auxiliar expone los chips individuales. Se requieren hitboxes/callbacks por span dentro de `Text`.
 
 6. **Eventos de arrastre (resuelto en `c2509f9`):** `Box.onDrag` (`start`/`move`/`end` con `dx`/`dy`) y `paint.cursor` (`colResize`, `rowResize`, …) permiten redimensionar columnas y panes arrastrando el borde entre ellos (`icy-core::tiling::resize_column` / `resize_pane`). `jsnir-ref.txt` ya apunta a ese commit; el CI lo necesita publicado en `Niiihuel/jsnir`.

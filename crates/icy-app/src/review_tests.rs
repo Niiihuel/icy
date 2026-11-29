@@ -1,4 +1,5 @@
 use super::*;
+use jsnir::GridCell;
 use jsnir::host::{Frame, Item};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -845,6 +846,7 @@ fn terminal_right_edge_stays_in_one_column_and_pty_fits_its_viewport() {
         &vt.snapshot().rows,
         Path::new("."),
         &TerminalRowCache::default(),
+        77,
     );
     let data = json!({"cols":77,"rowsCount":6,"cursorRow":1,"cursorCol":76,"cursorVisible":true,"rows":rows});
     let (tx, rx) = mpsc::channel();
@@ -859,31 +861,36 @@ fn terminal_right_edge_stays_in_one_column_and_pty_fits_its_viewport() {
         },
     ).unwrap();
     install_fonts(&mut host);
+    // The bridge sends the grid rows apart from the frame; do the same here.
+    host.set_grid_size("term:1", 77, 6);
+    host.set_grid_rows(
+        "term:1",
+        rows.iter().map(|row| (row.idx as u16, row.grid.0.clone())),
+    );
     let initial = frame(&mut host);
-    let rule_positions: Vec<_> = initial
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Text {
-                text, rect, clip, ..
-            } if text == "│" => Some((*rect, *clip)),
-            _ => None,
-        })
+    // The rules are terminal cells drawn by the TextGrid: find them by their cell position.
+    let rule_positions: Vec<_> = grid_glyphs(&initial)
+        .into_iter()
+        .filter(|(text, ..)| text == "│")
+        .map(|(_, x, _, clip)| (x, clip))
         .collect();
     assert_eq!(
         rule_positions.len(),
         2,
         "the rightmost cells must be visible"
     );
-    assert_eq!(rule_positions[0].0[0], rule_positions[1].0[0]);
-    assert!((rule_positions[0].0[0] - (16. + 76. * 7.8)).abs() <= 1.);
+    assert_eq!(rule_positions[0].0, rule_positions[1].0);
+    assert!((rule_positions[0].0 - (16. + 76. * 7.8)).abs() <= 1.);
     assert_eq!(
         rule_positions[0].1, rule_positions[1].1,
         "both rows share the grid clip"
     );
     assert!(rule_positions[0].1[2] > 600., "the clip covers the grid");
-    assert!(initial.items.iter().any(|item| matches!(item,
-        Item::Text { text, spans: None, .. } if text == "┌───┐")));
+    assert!(
+        grid_row_texts(&initial)
+            .iter()
+            .any(|row| row.starts_with("┌───┐"))
+    );
     std::thread::sleep(Duration::from_millis(60));
     frame(&mut host);
     let size = rx
@@ -1811,7 +1818,7 @@ fn terminal_edit_link_opens_the_changed_hunk_beyond_twenty_thousand_lines() {
 
     let mut vt = AlacrittyVt::new(34, 10);
     vt.feed("└ Updated sample.rs +1 -1\r\n  20899   // line 20899\r\n  20900 -// line 20900\r\n  20900 +fn edited_in_terminal() {}\r\nSee sample.rs:20899".as_bytes());
-    let rows = terminal_rows_payload(&vt.snapshot().rows, &cwd, &TerminalRowCache::default());
+    let rows = terminal_rows_payload(&vt.snapshot().rows, &cwd, &TerminalRowCache::default(), 34);
     assert_eq!(rows[0].links[0].kind, RefKind::Diff);
     assert_eq!(rows[0].links[0].line, Some(20_900));
     assert_eq!(rows[5].links[0].kind, RefKind::File);
@@ -2210,7 +2217,7 @@ fn fullscreen_fills_the_workspace_when_switching_tabs() {
         ),
         ("screens", json!(screens)),
     ] {
-        host.push(json!({"view": view, "data": data}).to_string());
+        push_view_with_grids(&mut host, view, &data);
     }
     let mut full_width = None;
     let mut reported = BTreeSet::new();
@@ -2231,18 +2238,13 @@ fn fullscreen_fills_the_workspace_when_switching_tabs() {
             "hidden panes resized: {early:?}"
         );
         let rendered = frame(&mut host);
-        let panes: Vec<_> = rendered
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, clip, .. } if text.starts_with("full pane ") => {
-                    Some((text, clip[2]))
-                }
-                _ => None,
-            })
+        let panes: Vec<_> = grid_rows_drawn(&rendered)
+            .into_iter()
+            .filter(|row| row.text.starts_with("full pane "))
+            .map(|row| (row.text, row.clip[2]))
             .collect();
         assert_eq!(panes.len(), 1, "visible panes: {panes:?}");
-        assert_eq!(panes[0].0, &format!("full pane {id}"));
+        assert_eq!(panes[0].0, format!("full pane {id}"));
         let width = *full_width.get_or_insert(panes[0].1);
         assert!(width > 350. && (panes[0].1 - width).abs() < 1.);
         let full_cols = sizes
@@ -2346,16 +2348,13 @@ fn overview_zooms_the_live_workspace_and_selects_without_changing_fullscreen_sta
             json!({"1": screen(1), "2": screen(2), "3": screen(3)}),
         ),
     ] {
-        host.push(json!({"view": view, "data": data}).to_string());
+        push_view_with_grids(&mut host, view, &data);
     }
     let zooms = |frame: &Frame, name: &str| {
-        frame
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, zoom, .. } if text == name => Some(*zoom),
-                _ => None,
-            })
+        grid_rows_drawn(frame)
+            .into_iter()
+            .filter(|row| row.text == name)
+            .map(|row| row.zoom)
             .collect::<Vec<_>>()
     };
     let tiled = frame(&mut host);
@@ -2434,18 +2433,13 @@ fn overview_stacks_every_workspace_once() {
         ),
         ("screens", json!({"1": screen(1), "2": screen(2)})),
     ] {
-        host.push(json!({"view": view, "data": data}).to_string());
+        push_view_with_grids(&mut host, view, &data);
     }
     let texts = |frame: &Frame, name: &str| {
-        frame
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text {
-                    text, rect, zoom, ..
-                } if text == name => Some((*rect, *zoom)),
-                _ => None,
-            })
+        grid_rows_drawn(frame)
+            .into_iter()
+            .filter(|row| row.text == name)
+            .map(|row| (row.rect, row.zoom))
             .collect::<Vec<_>>()
     };
     let tiled = frame(&mut host);
@@ -2503,7 +2497,7 @@ fn maximize_crossfades_prev_and_next_surfaces_then_settles_to_one() {
         ),
         ("screens", json!({"1": screen(1), "2": screen(2)})),
     ] {
-        host.push(json!({"view": view, "data": data}).to_string());
+        push_view_with_grids(&mut host, view, &data);
     }
 
     let pane_surfaces = |frame: &Frame, needle: &str| {
@@ -2517,6 +2511,11 @@ fn maximize_crossfades_prev_and_next_surfaces_then_settles_to_one() {
                 }
                 Item::Text { text, .. } if text == needle => {
                     found.push(stack.last().copied());
+                }
+                Item::Grid { .. } => {
+                    for _ in grid_item_rows(item).iter().filter(|row| row.text == needle) {
+                        found.push(stack.last().copied());
+                    }
                 }
                 _ => {}
             }
@@ -4274,6 +4273,7 @@ fn terminal_frame_reuses_visible_context_and_restores_hidden_context() {
                     plain: plain.into(),
                     spans: Vec::new(),
                     links: Vec::new(),
+                    grid: Default::default(),
                 })
             })
             .collect(),
@@ -4369,6 +4369,7 @@ fn perf_spinner_stream_only_reflows_changed_rows() {
                     plain,
                     spans,
                     links: Vec::new(),
+                    grid: Default::default(),
                 })
             })
             .collect();
@@ -4679,6 +4680,11 @@ fn clicking_a_tab_over_a_terminal_preview_keeps_fullscreen() {
         ])}})
         .to_string(),
     );
+    host.set_grid_size("term:2", 80, 1);
+    host.set_grid_rows(
+        "term:2",
+        [(0, crate::terminal_grid::plain_cells("second terminal", 80))],
+    );
     let rect_of = |frame: &Frame, label: &str| {
         frame.items.iter().find_map(|item| match item {
             Item::Text { text, rect, .. } if text == label => Some(*rect),
@@ -4734,7 +4740,11 @@ fn clicking_a_tab_over_a_terminal_preview_keeps_fullscreen() {
     let layout = tiling.snapshot();
     assert!(layout.maximized);
     host.push(json!({"view": "tiling", "data": layout}).to_string());
-    assert!(rect_of(&frame(&mut host), "second terminal").is_some());
+    assert!(
+        grid_row_texts(&frame(&mut host))
+            .iter()
+            .any(|row| row.contains("second terminal"))
+    );
 }
 
 /// The local preview loads live. Both the preview card and a public URL open in the tiling.
@@ -5064,7 +5074,7 @@ fn osc8_and_wrapped_terminal_links_resolve_on_every_row() {
     let uri = format!("file:///{}", img.to_string_lossy().trim_start_matches('/'));
     vt.feed(format!("see \x1b]8;;{uri}\x07shot\x1b]8;;\x07\r\n").as_bytes());
 
-    let rows = terminal_rows_payload(&vt.snapshot().rows, &dir, &TerminalRowCache::default());
+    let rows = terminal_rows_payload(&vt.snapshot().rows, &dir, &TerminalRowCache::default(), 28);
     // Wrapped image path resolves on both row 0 and row 1.
     for (r, row) in rows[0..=1].iter().enumerate() {
         assert_eq!(row.links.len(), 1, "row {r}: {:?}", row.links);
@@ -5101,19 +5111,22 @@ fn terminal_link_offsets_count_cells_inside_a_mixed_unicode_run() {
     vt.feed("└ café https://example.com ░ fin".as_bytes());
     let screen = vt.snapshot();
     assert_eq!(screen.rows[0].runs.len(), 1);
-    let rows = terminal_rows_payload(&screen.rows, Path::new("."), &TerminalRowCache::default());
+    let rows = terminal_rows_payload(
+        &screen.rows,
+        Path::new("."),
+        &TerminalRowCache::default(),
+        80,
+    );
+    // Plain text is in the grid; only the link is an overlay span, at the cells the grid leaves blank.
     let spans: Vec<_> = rows[0]
         .spans
         .iter()
         .map(|span| (span.text.as_str(), span.col, span.cells, span.link_index))
         .collect();
+    assert_eq!(spans, [("https://example.com", 7, 19, Some(0))]);
     assert_eq!(
-        spans,
-        [
-            ("└ café ", 0, 7, None),
-            ("https://example.com", 7, 19, Some(0)),
-            (" ░ fin", 26, 6, None),
-        ]
+        grid_row_text(&rows[0]).trim_end(),
+        format!("└ café {} ░ fin", " ".repeat(19))
     );
 }
 
@@ -5127,7 +5140,7 @@ fn terminal_row_cache_reuses_stable_lines_and_refreshes_wrapped_file_links() {
     let source = vt.snapshot().rows;
     assert!(source[1].wrapped);
     let cache = TerminalRowCache {
-        rendered: terminal_rows_payload(&source, dir.path(), &TerminalRowCache::default()),
+        rendered: terminal_rows_payload(&source, dir.path(), &TerminalRowCache::default(), 20),
         source,
     };
     assert!(!cache.rendered[1].links[0].resolved);
@@ -5135,7 +5148,7 @@ fn terminal_row_cache_reuses_stable_lines_and_refreshes_wrapped_file_links() {
     std::fs::create_dir(dir.path().join("nested")).unwrap();
     std::fs::write(dir.path().join("nested/file-with-long-name.rs"), "").unwrap();
     vt.feed(b"\x08\x32");
-    let rows = terminal_rows_payload(&vt.snapshot().rows, dir.path(), &cache);
+    let rows = terminal_rows_payload(&vt.snapshot().rows, dir.path(), &cache, 20);
     assert!(Arc::ptr_eq(&rows[0], &cache.rendered[0]));
     assert!(rows[1].links[0].resolved && rows[2].links[0].resolved);
     assert!(!Arc::ptr_eq(&rows[3], &cache.rendered[3]));
@@ -5150,9 +5163,9 @@ fn terminal_row_cache_reuses_resolved_links() {
     let source = vt.snapshot().rows;
     let cache = TerminalRowCache {
         source: source.clone(),
-        rendered: terminal_rows_payload(&source, Path::new("."), &TerminalRowCache::default()),
+        rendered: terminal_rows_payload(&source, Path::new("."), &TerminalRowCache::default(), 80),
     };
-    let rows = terminal_rows_payload(&source, Path::new("."), &cache);
+    let rows = terminal_rows_payload(&source, Path::new("."), &cache, 80);
     assert!(Arc::ptr_eq(&rows[0], &cache.rendered[0]));
 }
 
@@ -6335,4 +6348,159 @@ fn canvas_first_menu_panel_exits_with_smooth_fade_and_scale() {
     );
     assert!(text_top(&frame(&mut host), "Inspect option").is_none());
     assert!(rx.try_iter().any(|r| r == json!({"type": "pickedOption"})));
+}
+
+/// The characters a row's grid draws, one per cell (blank cells as spaces).
+fn grid_row_text(row: &RowPayload) -> String {
+    row.grid
+        .0
+        .iter()
+        .map(|cell| {
+            if cell.text.is_empty() {
+                " "
+            } else {
+                cell.text.as_str()
+            }
+        })
+        .collect()
+}
+
+/// The glyphs a frame's `TextGrid` nodes draw: (text, x, y, clip), with x and y in logical pixels.
+fn grid_glyphs(frame: &Frame) -> Vec<(String, f32, f32, [f32; 4])> {
+    let mut out = Vec::new();
+    for item in &frame.items {
+        let Item::Grid {
+            rect,
+            cell,
+            clip,
+            grid,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        for (row, data) in grid.rows_data.iter().enumerate() {
+            for (col, glyph) in data.cells.iter().enumerate() {
+                if !glyph.text.is_empty() {
+                    let x = rect[0] + col as f32 * cell[0];
+                    let y = rect[1] + row as f32 * cell[1];
+                    out.push((glyph.text.clone(), x, y, *clip));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The text a row of grid cells draws: blank cells as spaces, trailing blanks trimmed.
+fn row_text(cells: &[GridCell]) -> String {
+    cells
+        .iter()
+        .map(|cell| {
+            if cell.text.is_empty() {
+                " "
+            } else {
+                cell.text.as_str()
+            }
+        })
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// The text of each row a frame's `TextGrid` nodes draw, blank cells as spaces.
+pub(crate) fn grid_row_texts(frame: &Frame) -> Vec<String> {
+    grid_rows_drawn(frame)
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
+
+/// A `TextGrid` row a frame draws: its text, its place in logical pixels (its cell line within the
+/// grid), and the clip and zoom of its grid.
+#[derive(Debug, Clone)]
+pub(crate) struct DrawnRow {
+    pub text: String,
+    pub rect: [f32; 4],
+    pub clip: [f32; 4],
+    pub zoom: f32,
+}
+
+pub(crate) fn grid_rows_drawn(frame: &Frame) -> Vec<DrawnRow> {
+    frame.items.iter().flat_map(grid_item_rows).collect()
+}
+
+/// The rows one frame item draws when it is a `TextGrid`; none otherwise.
+pub(crate) fn grid_item_rows(item: &Item) -> Vec<DrawnRow> {
+    let Item::Grid {
+        rect,
+        cell,
+        zoom,
+        clip,
+        grid,
+        ..
+    } = item
+    else {
+        return Vec::new();
+    };
+    grid.rows_data
+        .iter()
+        .enumerate()
+        .map(|(row, data)| DrawnRow {
+            text: row_text(&data.cells),
+            rect: [rect[0], rect[1] + row as f32 * cell[1], rect[2], cell[1]],
+            clip: *clip,
+            zoom: *zoom,
+        })
+        .collect()
+}
+
+/// Feeds the host the grid rows the bridge sends with a `screens` view: each row's plain text, with
+/// the cells of its link, image and selected spans left blank for their overlays.
+pub(crate) fn feed_screen_grids(host: &mut Host, screens: &Value) {
+    let Some(screens) = screens.as_object() else {
+        return;
+    };
+    for (id, screen) in screens {
+        let cols = screen["cols"].as_u64().unwrap_or(0) as u16;
+        let source = format!("term:{id}");
+        host.set_grid_size(
+            &source,
+            cols,
+            screen["rowsCount"].as_u64().unwrap_or(0) as u16,
+        );
+        let rows: Vec<_> = screen["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| !row.is_null())
+            .map(|row| {
+                let mut cells =
+                    crate::terminal_grid::plain_cells(row["plain"].as_str().unwrap_or(""), cols);
+                for span in row["spans"].as_array().into_iter().flatten() {
+                    if ["link", "image", "selected"]
+                        .iter()
+                        .any(|k| span[*k] == true)
+                    {
+                        let col = span["col"].as_u64().unwrap_or(0) as usize;
+                        let end =
+                            (col + span["cells"].as_u64().unwrap_or(0) as usize).min(cells.len());
+                        for cell in cells.iter_mut().take(end).skip(col) {
+                            cell.text.clear();
+                        }
+                    }
+                }
+                (row["idx"].as_u64().unwrap_or(0) as u16, cells)
+            })
+            .collect();
+        host.set_grid_rows(&source, rows);
+    }
+}
+
+/// Pushes a view, feeding the grid rows first when it carries terminal screens.
+pub(crate) fn push_view_with_grids(host: &mut Host, view: &str, data: &Value) {
+    if view == "screens" {
+        feed_screen_grids(host, data);
+    }
+    host.push(json!({"view": view, "data": data}).to_string());
 }

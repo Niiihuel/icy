@@ -8,6 +8,7 @@ mod pixel_blast;
 mod release_glow;
 #[cfg(test)]
 mod review_tests;
+mod terminal_grid;
 mod usage_scan;
 mod window;
 mod window_surface;
@@ -85,7 +86,7 @@ const FRAME_INSET_PX: f32 = 1.0;
 const PANE_GAP_PX: f32 = 8.0;
 const PANE_HEADER_PX: f32 = 30.0;
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SpanPayload {
     text: String,
@@ -128,8 +129,12 @@ struct LinkPayload {
 struct RowPayload {
     idx: usize,
     plain: String,
+    /// Overlay spans only (links, image tags, selection): plain text is in `grid`.
     spans: Vec<SpanPayload>,
     links: Vec<LinkPayload>,
+    /// The row's cells for the host's `TextGrid`, sent apart from the JSON frame.
+    #[serde(skip)]
+    grid: terminal_grid::GridCells,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -621,6 +626,8 @@ struct ThemesPayload {
 enum BridgeEvent {
     Hello,
     TerminalFrameReceived(u64),
+    /// A drag previews a terminal's grid: its session may not be on screen.
+    PreviewGrid(u64),
     ScanUsage {
         tx: mpsc::Sender<BridgeEvent>,
         refresh: bool,
@@ -1497,6 +1504,74 @@ impl TerminalScreens {
     }
 }
 
+/// The host grid commands that bring `next` up to date, given the screens last sent. A session
+/// that left the screens loses its grid unless a drag preview still pins it.
+fn terminal_grid_commands(
+    previous: Option<&TerminalScreens>,
+    next: &TerminalScreens,
+    grids: &mut BTreeSet<u64>,
+    previews: &BTreeSet<u64>,
+) -> Vec<terminal_grid::GridCommand> {
+    let mut shown: Vec<(u64, &ScreenPayload)> = next
+        .visible
+        .iter()
+        .map(|(&id, screen)| (id, screen))
+        .collect();
+    if let (Some(id), Some(screen)) = (next.context_id, next.context_screen.as_ref()) {
+        shown.push((id, screen));
+    }
+    let mut commands = Vec::new();
+    for &(id, screen) in &shown {
+        let old = previous.and_then(|old| {
+            old.visible.get(&id).or_else(|| {
+                old.context_screen
+                    .as_ref()
+                    .filter(|_| old.context_id == Some(id))
+            })
+        });
+        commands.extend(terminal_grid::screen_commands(
+            &terminal_grid::source(id),
+            old,
+            screen,
+        ));
+        grids.insert(id);
+    }
+    let gone: Vec<u64> = grids
+        .iter()
+        .copied()
+        .filter(|id| !previews.contains(id) && shown.iter().all(|(shown_id, _)| shown_id != id))
+        .collect();
+    for id in gone {
+        grids.remove(&id);
+        commands.push(terminal_grid::GridCommand::Remove(terminal_grid::source(
+            id,
+        )));
+    }
+    commands
+}
+
+fn push_grid_commands(pusher: &Pusher, commands: Vec<terminal_grid::GridCommand>) {
+    use terminal_grid::GridCommand;
+    for command in commands {
+        let _ = match command {
+            GridCommand::Size { source, cols, rows } => pusher.grid_size(source, cols, rows),
+            GridCommand::Rows { source, rows } => pusher.grid_rows(source, rows),
+            GridCommand::Remove(source) => pusher.remove_grid(source),
+        };
+    }
+}
+
+fn apply_grid_commands(host: &mut Host, commands: Vec<terminal_grid::GridCommand>) {
+    use terminal_grid::GridCommand;
+    for command in commands {
+        match command {
+            GridCommand::Size { source, cols, rows } => host.set_grid_size(&source, cols, rows),
+            GridCommand::Rows { source, rows } => host.set_grid_rows(&source, rows),
+            GridCommand::Remove(source) => host.remove_grid(&source),
+        }
+    }
+}
+
 impl TerminalSnapshot {
     fn capture(session: &Terminal) -> Self {
         let (screen, placements) = session.frame();
@@ -1540,7 +1615,7 @@ impl TerminalSnapshot {
                 height: img.height,
             })
             .collect();
-        let rows = terminal_rows_payload(&screen.rows, &cwd, cache);
+        let rows = terminal_rows_payload(&screen.rows, &cwd, cache, screen.cols);
         cache.source = screen.rows;
         cache.rendered.clone_from(&rows);
         ScreenPayload {
@@ -1666,6 +1741,7 @@ fn terminal_rows_payload(
     screen_rows: &[VtRow],
     cwd: &Path,
     cache: &TerminalRowCache,
+    cols: u16,
 ) -> Vec<Arc<RowPayload>> {
     let mut rows = Vec::with_capacity(screen_rows.len());
     let plain_rows: Vec<OnceCell<String>> = vec![OnceCell::new(); screen_rows.len()];
@@ -1846,11 +1922,13 @@ fn terminal_rows_payload(
                 }
             }
 
+            let (grid, spans) = terminal_grid::split_row(spans, cols);
             rows.push(Arc::new(RowPayload {
                 idx,
                 plain,
                 spans,
                 links,
+                grid,
             }));
         }
 
@@ -2985,6 +3063,9 @@ fn handle_request(
                 .iter()
                 .find(|session| Some(session.id) == id)
                 .map(|session| build_screen_payload(session));
+            if let Some(id) = id {
+                let _ = tx.send(BridgeEvent::PreviewGrid(id));
+            }
             serde_json::to_string(&screen).map_err(|e| e.to_string())
         }
         "tilingAction" => {
@@ -3639,6 +3720,9 @@ fn run_bridge(
     // Icon overrides of the active theme currently pushed over the built-in glyphs.
     let mut applied_icons: BTreeMap<String, String> = BTreeMap::new();
     let mut sent_screens: Option<TerminalScreens> = None;
+    // Host grids of the terminals on screen, and of those a drag preview pinned.
+    let mut grids = BTreeSet::<u64>::new();
+    let mut grid_previews = BTreeSet::<u64>::new();
     let mut rendered_rows = BTreeMap::<u64, TerminalRowCache>::new();
     let mut captured_revisions = BTreeMap::<u64, u64>::new();
     let mut screen_dirty = false;
@@ -3687,6 +3771,7 @@ fn run_bridge(
         let mut need_avatar = false;
         let mut pending_modal: Vec<&'static str> = Vec::new();
         let mut pending_file_images: Vec<FileImageResult> = Vec::new();
+        let mut pending_previews: Vec<u64> = Vec::new();
         let mut pending_code_previews: Vec<CodePreviewPayload> = Vec::new();
         let mut pending_search: Option<serde_json::Value> = None;
         let mut pending_graphs: Vec<GitGraphRequest> = Vec::new();
@@ -3735,6 +3820,7 @@ fn run_bridge(
                 need_update = true;
                 workspace = None;
             }
+            BridgeEvent::PreviewGrid(id) => pending_previews.push(id),
             BridgeEvent::TerminalFrameReceived(sequence) => {
                 if pending_frame == Some(sequence) {
                     pending_frame = None;
@@ -4129,6 +4215,26 @@ fn run_bridge(
             let data = serde_json::json!({ "kind": kind, "text": text });
             push_view(&pusher, "notice", &data);
         }
+        for id in std::mem::take(&mut pending_previews) {
+            let session = manager
+                .lock()
+                .unwrap()
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .cloned();
+            if let Some(session) = session {
+                let screen = TerminalSnapshot::capture(&session)
+                    .into_payload(&mut TerminalRowCache::default());
+                let source = terminal_grid::source(id);
+                push_grid_commands(
+                    &pusher,
+                    terminal_grid::screen_commands(&source, None, &screen),
+                );
+                grids.insert(id);
+                grid_previews.insert(id);
+            }
+        }
         screen_dirty |= need_screen;
         // A delta depends on the previously received rows. While one is queued, accumulate
         // PTY changes and send a single update from the latest snapshot once the UI has caught up.
@@ -4195,6 +4301,14 @@ fn run_bridge(
                 context_screen,
             };
             if sent_screens.as_ref() != Some(&screens) {
+                grid_previews.retain(|id| all_sessions.iter().any(|s| s.id == *id));
+                let commands = terminal_grid_commands(
+                    sent_screens.as_ref(),
+                    &screens,
+                    &mut grids,
+                    &grid_previews,
+                );
+                push_grid_commands(&pusher, commands);
                 frame_sequence += 1;
                 let update = screens.update_since(sent_screens.as_ref(), frame_sequence);
                 push_view(&pusher, "terminalFrame", &update);
@@ -4248,6 +4362,15 @@ fn run_offscreen(
     for (key, data) in term_uploads {
         if let Some((rgba, size)) = icons::decode_term_image(&data) {
             host.set_image(key, rgba, size);
+        }
+    }
+    for (id, screen) in &screens_map {
+        if let Ok(id) = id.parse::<u64>() {
+            let source = terminal_grid::source(id);
+            apply_grid_commands(
+                &mut host,
+                terminal_grid::screen_commands(&source, None, screen),
+            );
         }
     }
     host.push(serde_json::json!({ "view": "cliUsage", "data": cli_usage }).to_string());
@@ -4876,8 +4999,10 @@ mod tests {
             })
             .collect();
         host.push(json!({"view": "sessions", "data": {"activeId": ids[2], "archivedCount": 0, "items": sessions}}).to_string());
-        host.push(
-            json!({"view": "screens", "data": {
+        review_tests::push_view_with_grids(
+            &mut host,
+            "screens",
+            &json!({
                 (ids[1].to_string()): {
                     "cols": 80, "rowsCount": 1, "cursorRow": 0, "cursorCol": 0, "cursorVisible": false,
                     "rows": [{"idx": 0, "plain": "moving-preview-content", "spans": [], "links": []}]
@@ -4886,17 +5011,14 @@ mod tests {
                     "cols": 80, "rowsCount": 1, "cursorRow": 0, "cursorCol": 0, "cursorVisible": false,
                     "rows": [{"idx": 0, "plain": "right-preview-content", "spans": [], "links": []}]
                 }
-            }})
-            .to_string(),
+            }),
         );
+        // Terminal text is a grid row now: its place is the row's cell line.
         let pane_content = |frame: &Frame, label: &str| {
-            frame
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    Item::Text { text, rect, .. } if text == label => Some(*rect),
-                    _ => None,
-                })
+            review_tests::grid_rows_drawn(frame)
+                .into_iter()
+                .find(|row| row.text == label)
+                .map(|row| row.rect)
                 .expect("pane content")
         };
         let right_x = |frame: &Frame| pane_content(frame, "right-preview-content")[0];
@@ -4955,13 +5077,14 @@ mod tests {
         host.pointer_down(PointSelection::Place);
         host.pointer_move(Some([1090., 580.]));
         let moving = frame(&mut host);
-        assert!(
-            moving
-                .items
-                .iter()
-                .any(|item| matches!(item, Item::Text { text, style, .. }
-            if text == "moving-preview-content" && style.size < 10.))
-        );
+        // The preview's terminal is a TextGrid at the ghost's small font.
+        assert!(moving.items.iter().any(|item| {
+            matches!(item,
+            Item::Grid { font, .. } if font.size < 10.)
+                && review_tests::grid_item_rows(item)
+                    .iter()
+                    .any(|row| row.text == "moving-preview-content")
+        }));
         let move_preview = requests
             .try_iter()
             .find(|(req, _)| req["type"] == "moveWindow" && req["preview"] == true)
@@ -5808,8 +5931,17 @@ mod tests {
             }}})
             .to_string(),
         );
+        host.set_grid_size("term:1", 80, 1);
+        host.set_grid_rows(
+            "term:1",
+            [(0, terminal_grid::plain_cells("icy-prompt", 80))],
+        );
         let terminal = frame(&mut host);
-        assert!(text_rect(&terminal, "icy-prompt").is_some());
+        assert!(
+            review_tests::grid_row_texts(&terminal)
+                .iter()
+                .any(|row| row.contains("icy-prompt"))
+        );
         assert!(text_rect(&terminal, "Empty workspace").is_none());
 
         assert_eq!(

@@ -8,7 +8,7 @@ use icy_core::keybinds::{Chord, Keymap, canonical_key};
 use icy_core::platform::{desktop_window_attributes, editor_command_modifier};
 use icy_core::vt::{CellPoint, SelectKind, modified_enter};
 use jsnir::{
-    PixelFormat,
+    GridCell, PixelFormat,
     editor::{EditorEvent, PointSelection},
     host::{Cursor, Host},
 };
@@ -286,6 +286,16 @@ enum Message {
         rect: [u32; 4],
         pixels: Vec<u8>,
     },
+    GridSize {
+        source: String,
+        cols: u16,
+        rows: u16,
+    },
+    GridRows {
+        source: String,
+        rows: Vec<(u16, Vec<GridCell>)>,
+    },
+    RemoveGrid(String),
     Browser(browser::Command),
     EditorCommand(String),
     Focus,
@@ -410,6 +420,21 @@ impl Pusher {
             rect,
             pixels,
         })
+    }
+
+    /// Sets the size of the `TextGrid` `source`, in cells (`Host::set_grid_size`).
+    pub fn grid_size(&self, source: String, cols: u16, rows: u16) -> bool {
+        self.send(Message::GridSize { source, cols, rows })
+    }
+
+    /// Replaces whole rows of the `TextGrid` `source` (`Host::set_grid_rows`). Messages keep their order.
+    pub fn grid_rows(&self, source: String, rows: Vec<(u16, Vec<GridCell>)>) -> bool {
+        self.send(Message::GridRows { source, rows })
+    }
+
+    /// Stops drawing the `TextGrid` `source` (`Host::remove_grid`).
+    pub fn remove_grid(&self, source: String) -> bool {
+        self.send(Message::RemoveGrid(source))
     }
 
     pub fn focus(&self) -> bool {
@@ -1609,6 +1634,11 @@ impl ApplicationHandler for AppWindow {
                         eprintln!("icy: dynamic image update rejected: {error}");
                     }
                 }
+                Message::GridSize { source, cols, rows } => {
+                    self.host.set_grid_size(&source, cols, rows)
+                }
+                Message::GridRows { source, rows } => self.host.set_grid_rows(&source, rows),
+                Message::RemoveGrid(source) => self.host.remove_grid(&source),
                 Message::Browser(command) => {
                     if let browser::Command::Close(id) = command {
                         self.host.remove_image(&format!("browser:{id}"));

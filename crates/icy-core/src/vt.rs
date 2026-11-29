@@ -44,10 +44,14 @@ pub struct Run {
 impl Run {
     /// Whether this run can be split at character boundaries without splitting a VT cell.
     pub fn has_one_char_per_cell(&self) -> bool {
-        self.text.is_ascii()
-            || (self.text.chars().all(is_monospace_cell_char)
-                && self.text.chars().count() == usize::from(self.cells))
+        one_char_per_cell(&self.text, self.cells)
     }
+}
+
+/// Whether `text` occupies exactly one cell per character (`cells` cells in all).
+pub fn one_char_per_cell(text: &str, cells: u16) -> bool {
+    text.is_ascii()
+        || (text.chars().all(is_monospace_cell_char) && text.chars().count() == usize::from(cells))
 }
 
 // These glyphs have the ASCII advance in both bundled weights of Geist Mono.

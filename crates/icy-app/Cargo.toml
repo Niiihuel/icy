@@ -16,6 +16,8 @@ icy-core = { path = "../icy-core", features = ["desktop-window"] }
 jsnir = { path = "../../../Jurui" }
 jsnir-gpu = { path = "../../../Jurui/backends/gpu" }
 pollster = "0.4"
+# Terminal grid cells: per-character column widths (already resolved via alacritty_terminal).
+unicode-width = "0.2"
 # raster-images decodes the GitHub avatar (served as JPEG) inside an SVG circle clip.
 resvg = { version = "0.48.1", default-features = false, features = ["raster-images"] }
 serde = { version = "1", features = ["derive", "rc"] }

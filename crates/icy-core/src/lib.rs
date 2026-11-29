@@ -1,6 +1,7 @@
 pub mod agent_notifications;
 pub mod agent_status;
 pub mod browser;
+pub mod canvas;
 pub mod config;
 pub mod document;
 pub mod git;

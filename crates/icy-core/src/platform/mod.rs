@@ -7,6 +7,7 @@ use serde::Serialize;
 
 #[cfg(target_os = "linux")]
 mod background_blur;
+mod canvas_paths;
 mod desktop_notifications;
 pub mod tray;
 #[cfg(unix)]
@@ -19,6 +20,7 @@ use unix as os;
 #[cfg(windows)]
 use windows as os;
 
+pub(crate) use canvas_paths::canvas_board_path;
 pub use desktop_notifications::{DesktopNotification, DesktopNotifier, NotificationIcon};
 pub use tray::{TrayCallbacks, TrayHandle, TrayIcon, TrayState};
 

@@ -2794,6 +2794,253 @@ fn canvas_pane_label(frame: &Frame, label: &str) -> [f32; 4] {
         .unwrap_or_else(|| panic!("missing {label}"))
 }
 
+fn canvas_gesture_board() -> Value {
+    json!({"notes": [
+        {"id": 0, "x": 32.0, "y": 144.0, "text": "first note"},
+        {"id": 1, "x": 240.0, "y": 144.0, "text": "second note"}
+    ], "links": [], "next_id": 2})
+}
+
+fn canvas_gesture_host(root: &Path, board: Option<&Value>) -> Host {
+    if let Some(board) = board {
+        assert_eq!(
+            canvas_host_replies(root, &[json!({"type": "canvasSave", "workspace": "project", "board": board})]),
+            [json!({"ok": "ok"})]
+        );
+    }
+    let manager = canvas_test_manager(root);
+    let (events, _rx) = mpsc::channel();
+    let script = format!(r#"{APP}
+        mount(() => Box({{ style: {{grow: 1}}, children: Box({{
+            style: {{position: 'absolute', left: 0, top: 0, width: 440, height: 640}},
+            paint: {{x: 170, y: 95}},
+            children: TileBody({{id: 2, spec: {{kind: 'canvas', cwd: 'project'}}, paintOffset: () => [170, 95]}}),
+        }}) }}));
+    "#);
+    let mut host = Host::with_request_handler(
+        script,
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            match request["type"].as_str() {
+                Some("canvasLoad" | "canvasSave") => handle_request(&raw, &manager, &events),
+                _ => Ok("ok".into()),
+            }
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    host.push(json!({"view": "viewport", "data": [640, 800]}).to_string());
+    frame(&mut host);
+    host
+}
+
+fn canvas_gesture_assert_saved(root: &Path, board: Value) {
+    let replies = canvas_host_replies(root, &[json!({"type": "canvasLoad", "workspace": "project"})]);
+    canvas_assert_loaded(&replies[0], board);
+}
+
+fn canvas_gesture_origin(host: &mut Host) -> [f32; 2] {
+    let [x, y, _, _] = canvas_pane_label(&frame(host), "Workspace origin");
+    [x - 12., y]
+}
+
+fn canvas_gesture_point(origin: [f32; 2], x: f32, y: f32) -> [f32; 2] {
+    [origin[0] + x, origin[1] + y]
+}
+
+fn canvas_gesture_click_label(host: &mut Host, label: &str) {
+    let [x, y, w, h] = canvas_pane_label(&frame(host), label);
+    updater_modal_click(host, [x + w / 2., y + h / 2.]);
+    frame(host);
+}
+
+fn canvas_gesture_drag(host: &mut Host, from: [f32; 2], to: [f32; 2]) {
+    host.pointer_move(Some(from));
+    host.pointer_down(jsnir::editor::PointSelection::Place);
+    host.pointer_move(Some(to));
+    host.pointer_up();
+    frame(host);
+}
+
+fn canvas_gesture_double_click(host: &mut Host, point: [f32; 2]) {
+    for _ in 0..2 {
+        updater_modal_click(host, point);
+        frame(host);
+    }
+}
+
+fn canvas_gesture_has_label(frame: &Frame, label: &str) -> bool {
+    frame.items.iter().any(|item| matches!(item, Item::Text { text, .. } if text == label))
+}
+
+#[test]
+fn canvas_gesture_double_click_creates_and_opens_at_camera_coordinates() {
+    let root = tempfile::tempdir().unwrap();
+    let empty = json!({"notes": [], "links": [], "next_id": 0});
+    let mut host = canvas_gesture_host(root.path(), Some(&empty));
+    canvas_gesture_click_label(&mut host, "+");
+    canvas_pane_label(&frame(&mut host), "125%");
+    let origin = canvas_gesture_origin(&mut host);
+    canvas_gesture_drag(&mut host, canvas_gesture_point(origin, 40., 320.), canvas_gesture_point(origin, 64., 338.));
+    let origin = canvas_gesture_origin(&mut host);
+    let point = canvas_gesture_point(origin, 100., 225.);
+    updater_modal_click(&mut host, canvas_gesture_point(origin, 20., 225.));
+    frame(&mut host);
+    assert!(!host.focused());
+    canvas_gesture_assert_saved(root.path(), empty);
+    canvas_gesture_double_click(&mut host, point);
+    let rendered = frame(&mut host);
+    canvas_pane_label(&rendered, "Write a note…");
+    assert!(host.focused(), "a new note is ready for typing");
+    canvas_gesture_assert_saved(root.path(), json!({"notes": [
+        {"id": 0, "x": 80.0, "y": 180.0, "text": ""}
+    ], "links": [], "next_id": 1}));
+}
+
+#[test]
+fn canvas_gesture_typing_commits_on_blur_and_escape() {
+    use jsnir::editor::EditorEvent;
+    for escape in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let board = canvas_gesture_board();
+        let mut host = canvas_gesture_host(root.path(), Some(&board));
+        let origin = canvas_gesture_origin(&mut host);
+        canvas_gesture_double_click(&mut host, canvas_gesture_point(origin, 64., 300.));
+        assert!(host.focused(), "note editor never opened");
+        host.edit(&[EditorEvent::Insert("draft text".into())]);
+        assert!(frame(&mut host).items.iter().any(|item| {
+            matches!(item, Item::Editor { frame, .. } if frame.bitmap.is_some())
+        }));
+        assert_eq!(host.ime_state().surrounding.unwrap().text, "draft text");
+        let mut expected = board;
+        expected["notes"].as_array_mut().unwrap().push(json!({"id": 2, "x": 64.0, "y": 300.0, "text": ""}));
+        expected["next_id"] = json!(3);
+        canvas_gesture_assert_saved(root.path(), expected.clone());
+        if escape {
+            host.escape();
+        } else {
+            updater_modal_click(&mut host, canvas_gesture_point(origin, 20., 450.));
+        }
+        canvas_pane_label(&frame(&mut host), "draft text");
+        assert!(!host.focused(), "editor is still open (escape={escape})");
+        expected["notes"][2]["text"] = json!("draft text");
+        canvas_gesture_assert_saved(root.path(), expected);
+    }
+}
+
+#[test]
+fn canvas_gesture_drag_changes_only_note_position() {
+    let root = tempfile::tempdir().unwrap();
+    let mut board = canvas_gesture_board();
+    board["links"] = json!([{"from": 0, "to": 1}]);
+    let mut host = canvas_gesture_host(root.path(), Some(&board));
+    canvas_gesture_click_label(&mut host, "+");
+    let [x, y, _, _] = canvas_pane_label(&frame(&mut host), "first note");
+    canvas_gesture_drag(&mut host, [x + 8., y + 8.], [x + 48., y + 38.]);
+    let [after_x, after_y, _, _] = canvas_pane_label(&frame(&mut host), "first note");
+    assert_eq!([after_x - x, after_y - y], [40., 30.]);
+    board["notes"][0]["x"] = json!(64.0);
+    board["notes"][0]["y"] = json!(168.0);
+    canvas_gesture_assert_saved(root.path(), board);
+    drop(host);
+    let mut reopened = canvas_gesture_host(root.path(), None);
+    let [nx, ny, _, _] = canvas_pane_label(&frame(&mut reopened), "first note");
+    let [ox, oy] = canvas_gesture_origin(&mut reopened);
+    assert_eq!([nx - ox, ny - oy], [72., 176.]);
+}
+
+#[test]
+fn canvas_gesture_handle_links_notes_but_ignores_self_and_duplicate() {
+    let root = tempfile::tempdir().unwrap();
+    let mut board = canvas_gesture_board();
+    let mut host = canvas_gesture_host(root.path(), Some(&board));
+    let origin = canvas_gesture_origin(&mut host);
+    let point = |x, y| canvas_gesture_point(origin, x, y);
+    let fills_between = |frame: &Frame| {
+        let [x, y] = point(208., 176.);
+        frame.items.iter().filter(|item| matches!(item, Item::Fill { rect: [left, top, width, height], .. }
+            if x >= *left && x < left + width && y >= *top && y < top + height)).count()
+    };
+    let before = fills_between(&frame(&mut host));
+    let start = point(164., 156.);
+    canvas_gesture_drag(&mut host, start, point(60., 168.));
+    assert_eq!(fills_between(&frame(&mut host)), before);
+    canvas_gesture_assert_saved(root.path(), board.clone());
+    canvas_gesture_drag(&mut host, start, point(268., 168.));
+    assert_eq!(fills_between(&frame(&mut host)), before + 1, "missing visible connector");
+    board["links"] = json!([{"from": 0, "to": 1}]);
+    canvas_gesture_assert_saved(root.path(), board.clone());
+    canvas_gesture_drag(&mut host, point(372., 156.), point(60., 168.));
+    assert_eq!(fills_between(&frame(&mut host)), before + 1);
+    canvas_gesture_assert_saved(root.path(), board);
+}
+
+#[test]
+fn canvas_gesture_toolbar_delete_removes_selected_note_and_links() {
+    let root = tempfile::tempdir().unwrap();
+    let mut board = canvas_gesture_board();
+    board["links"] = json!([{"from": 0, "to": 1}]);
+    let mut host = canvas_gesture_host(root.path(), Some(&board));
+    assert!(!canvas_gesture_has_label(&frame(&mut host), "Delete"));
+    canvas_gesture_click_label(&mut host, "first note");
+    canvas_gesture_click_label(&mut host, "Delete");
+    let rendered = frame(&mut host);
+    assert!(!canvas_gesture_has_label(&rendered, "first note"));
+    assert!(!canvas_gesture_has_label(&rendered, "Delete"));
+    canvas_pane_label(&rendered, "second note");
+    board["notes"].as_array_mut().unwrap().remove(0);
+    board["links"] = json!([]);
+    canvas_gesture_assert_saved(root.path(), board);
+}
+
+#[test]
+fn canvas_gesture_notes_do_not_pan_but_empty_surface_does() {
+    let root = tempfile::tempdir().unwrap();
+    let mut board = canvas_gesture_board();
+    let mut host = canvas_gesture_host(root.path(), Some(&board));
+    let origin = canvas_gesture_origin(&mut host);
+    let point = |x, y| canvas_gesture_point(origin, x, y);
+    canvas_gesture_drag(&mut host, point(48., 160.), point(72., 178.));
+    assert_eq!(canvas_gesture_origin(&mut host), origin);
+    board["notes"][0]["x"] = json!(56.0);
+    board["notes"][0]["y"] = json!(162.0);
+    canvas_gesture_assert_saved(root.path(), board.clone());
+    let [before_x, before_y, _, _] = canvas_pane_label(&frame(&mut host), "first note");
+    canvas_gesture_drag(&mut host, point(48., 320.), point(72., 338.));
+    assert_eq!(canvas_gesture_origin(&mut host), point(24., 18.));
+    let [after_x, after_y, _, _] = canvas_pane_label(&frame(&mut host), "first note");
+    assert_eq!([after_x - before_x, after_y - before_y], [24., 18.]);
+    canvas_gesture_assert_saved(root.path(), board.clone());
+
+    // Native host messages open the app's capture modes; the isolated Canvas remains
+    // hit-testable so these assertions exercise its own guards, not the overlay scrim.
+    let panned = canvas_gesture_origin(&mut host);
+    let point = |x, y| canvas_gesture_point(panned, x, y);
+    for (open, close) in [
+        (json!({"view": "modalKey", "data": "panel.side"}), true),
+        (json!({"view": "modalKey", "data": "view.overview"}), true),
+        (json!({"view": "update", "data": {"stage": "ready"}}), false),
+    ] {
+        canvas_gesture_click_label(&mut host, "first note");
+        host.push(open.to_string());
+        frame(&mut host);
+        canvas_gesture_drag(&mut host, point(72., 178.), point(96., 196.));
+        canvas_gesture_drag(&mut host, point(48., 320.), point(72., 338.));
+        canvas_gesture_double_click(&mut host, point(64., 350.));
+        canvas_gesture_click_label(&mut host, "Delete");
+        assert_eq!(canvas_gesture_origin(&mut host), panned);
+        assert!(!host.focused());
+        canvas_pane_label(&frame(&mut host), "first note");
+        canvas_gesture_assert_saved(root.path(), board.clone());
+        if close {
+            host.push(open.to_string());
+            frame(&mut host);
+        }
+    }
+}
+
 fn canvas_pane_host() -> (Host, mpsc::Receiver<Value>, Workspaces) {
     let (tx, rx) = mpsc::channel();
     let mut host =
@@ -3833,9 +4080,10 @@ fn browser_tile_opens_draws_frames_and_shows_errors() {
         .unwrap();
     install_fonts(&mut host);
     frame(&mut host);
-    // The page opens once the body has its size, after the layout settle delay. Poll with a deadline
-    // instead of racing a fixed sleep, which flaked whenever the full suite loaded the machine.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // The page opens once the body has its size: the pane's spring (326 ms) plus the browser settle
+    // delay (600 ms) is about 0.93 s nominal. Poll against a 15 s deadline rather than a fixed sleep,
+    // so a loaded full-suite run still reaches the open without racing the timer.
+    let deadline = Instant::now() + Duration::from_secs(15);
     let open = loop {
         host.poll();
         frame(&mut host);

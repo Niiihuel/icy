@@ -1598,7 +1598,7 @@ function TileBody(props: { id: number; spec: TileSpec; paintOffset?: () => [numb
   if (kind === "review") return <ReviewView cwd={cwd} />;
   if (kind === "overview") return <OverviewView cwd={cwd} />;
   if (kind === "metrics") return <MetricsView />;
-  if (kind === "canvas") return <CanvasView cwd={cwd} />;
+  if (kind === "canvas") return <CanvasView cwd={cwd} paintOffset={props.paintOffset} />;
   return <ArchivedView />;
 }
 

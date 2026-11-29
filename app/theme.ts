@@ -1154,6 +1154,14 @@ const canvasLayout = {
   readoutWidth: spacing.controlLg + spacing.unit,
   controlRadius: radii.md,
   controlMotion: motion.fast,
+  noteWidth: spacing.unit * 36,
+  noteHeight: spacing.unit * 16,
+  notePadding: spacing.unit * 2,
+  noteRadius: radii.md,
+  handleSize: spacing.control,
+  linkWidth: spacing.hairline * 3,
+  clickSlop: spacing.unit,
+  doubleClickMs: 350,
 };
 
 // Canvas First: the scrim fades independently; the card expands away from its centre on dismissal.

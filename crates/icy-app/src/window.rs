@@ -1598,8 +1598,9 @@ impl ApplicationHandler for AppWindow {
             self.wake = None;
             self.request_redraw();
         }
-        if self.wake.is_none() && self.host.busy() {
-            self.wake = Some(now + Duration::from_millis(4));
+        // Redraw only when the scene changed; sleep until the nearest timer or in-flight reply.
+        if self.host.poll() {
+            self.request_redraw();
         }
         // Event-driven CEF pump: wakes only when Chromium schedules work (never forcing redraws
         // unless CEF actually painted a new frame).
@@ -1607,10 +1608,11 @@ impl ApplicationHandler for AppWindow {
         if self.browsers.has_dirty_frames() {
             self.request_redraw();
         }
-        let next = match (self.wake, cef_deadline) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let host_deadline = self.host.next_deadline();
+        let next = [self.wake, host_deadline, cef_deadline]
+            .into_iter()
+            .flatten()
+            .min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -1751,6 +1753,11 @@ pub fn open_with(
     start: impl FnOnce(Pusher),
 ) -> Result<()> {
     let event_loop = EventLoop::<()>::with_user_event().build()?;
+    // Wakes the loop when the app thread sends a batch while it sleeps.
+    let waker = event_loop.create_proxy();
+    host.set_waker(move || {
+        let _ = waker.send_event(());
+    });
     let (tx, inbox) = channel();
     let shared = Arc::<Shared>::default();
     let pusher = Pusher {

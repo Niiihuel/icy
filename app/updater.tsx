@@ -402,6 +402,33 @@ function UpdateChip({ compact = false }: { compact?: boolean }): Element {
   );
 }
 
+// Inline `**bold**`, `*italic*`, `_italic_` and `` `code` `` as runs over `base`. Unmatched markers stay
+// literal; `_` only opens and closes at word edges so `snake_case` is untouched. No nesting.
+function inlineMarkdownSpans(text: string, base: Span): Span[] {
+  const spans: Span[] = [];
+  let plain = "";
+  let i = 0;
+  while (i < text.length) {
+    const marker = ["**", "`", "*", "_"].find((m) => text.startsWith(m, i));
+    const close = marker === undefined ? -1 : text.indexOf(marker, i + marker.length + 1);
+    const wordEdges = marker !== "_" || (!/\w/.test(text[i - 1] ?? "") && !/\w/.test(text[close + 1] ?? ""));
+    if (marker === undefined || close < 0 || !wordEdges) {
+      plain += text[i];
+      i += 1;
+      continue;
+    }
+    const style: Span = marker === "**" ? { weight: fontWeights.semibold, color: palette().textPrimary }
+      : marker === "`" ? { family: fontFamilies.mono }
+        : { italic: true };
+    if (plain) spans.push({ ...base, text: plain });
+    plain = "";
+    spans.push({ ...base, ...style, text: text.slice(i + marker.length, close) });
+    i = close + marker.length;
+  }
+  if (plain || spans.length === 0) spans.push({ ...base, text: plain });
+  return spans;
+}
+
 function ReleaseNotesModal(): Element {
   const layout = releaseNotesLayout;
   const width = () => Math.min(layout.width, Math.max(1, viewportSize.value[0] - 2 * layout.viewportInset));
@@ -426,6 +453,11 @@ function ReleaseNotesModal(): Element {
       installPopoverOpen.value = true;
     }
   };
+  const compact = () => width() < layout.compactAt;
+  const canDownload = () => !!updateState.value.asset || updateReady();
+  // The footer floats over the scroll region's bottom; the content reserves the same height.
+  const footerHeight = () => layout.sectionGap * 2
+    + spacing.button * (compact() && canDownload() ? 2 : 1) + (compact() && canDownload() ? spacing.unit * 2 : 0);
 
   return (
     <Show when={releaseNotesOpen}>
@@ -451,7 +483,10 @@ function ReleaseNotesModal(): Element {
           >
             <Column style={{ grow: 1, minHeight: 0, scroll: true }}>
               <ReleaseNotesCover width={width} height={coverHeight} media={cover} />
-              <Column style={() => ({ padding: padding(), gap: layout.sectionGap, shrink: 0 })}>
+              <Column style={() => ({
+                padding: [padding(), padding(), padding() + footerHeight(), padding()],
+                gap: layout.sectionGap, shrink: 0,
+              })}>
                 <Row style={{ align: "center", gap: spacing.unit * 2 }}>
                   <Glyph name="file-diff" size={layout.icon} color={() => accent().brandText} />
                   <Text font={{ family: fontFamilies.sans, size: typeScale.caption, weight: fontWeights.medium }}
@@ -474,6 +509,7 @@ function ReleaseNotesModal(): Element {
                 <Show when={hasSummary}>
                   {() => (
                     <Text font={{ family: fontFamilies.sans, size: typeScale.label, lineHeight: 1.4 }}
+                      spans={() => inlineMarkdownSpans(notes().summary, { color: palette().textSecondary })}
                       paint={() => ({ color: palette().textSecondary })}>{() => notes().summary}</Text>
                   )}
                 </Show>
@@ -493,6 +529,7 @@ function ReleaseNotesModal(): Element {
                             }} paint={() => ({ radius: layout.bulletSize / 2, background: accent().brand })} />
                             <Text style={{ grow: 1, minWidth: 0 }}
                               font={{ family: fontFamilies.sans, size: typeScale.label, lineHeight: 1.4 }}
+                              spans={() => inlineMarkdownSpans(line(), { color: palette().textSecondary })}
                               paint={() => ({ color: palette().textSecondary })}>{line}</Text>
                           </Row>
                         )}
@@ -552,20 +589,22 @@ function ReleaseNotesModal(): Element {
             <Box style={() => ({
               position: "absolute", left: width() - layout.coverCloseInset - iconButtonLayout.sm.size,
               top: layout.coverCloseInset, width: iconButtonLayout.sm.size, height: iconButtonLayout.sm.size,
-            })} paint={() => ({ radius: radii.md, background: palette().cardBg })}>
+            })} paint={() => ({ radius: radii.md, ...popupMaterial(palette().cardBg) })}>
               <IconButton icon="close" label="Close release notes" size="sm" side="bottom" layer={layout.layer + 1} onPress={close} />
             </Box>
 
+            {/* Negative top margin overlaps the scroll region's last `footerHeight()` px: a glass strip, not a fill. */}
             <Box style={() => ({
-              direction: width() < layout.compactAt ? "column" : "row",
+              height: footerHeight(), margin: [-footerHeight(), 0, 0, 0],
+              direction: compact() ? "column" : "row",
               padding: [layout.sectionGap, padding(), layout.sectionGap, padding()],
-              align: width() < layout.compactAt ? "start" : "center",
+              align: compact() ? "start" : "center",
               justify: "between", gap: spacing.unit * 2, shrink: 0,
             })} paint={() => ({
-              background: palette().panelBg, edge: palette().border, edgeSides: [spacing.hairline, 0, 0, 0],
+              ...popupMaterial(palette().panelBg), edge: palette().border, edgeSides: [spacing.hairline, 0, 0, 0],
             })}>
               <GhostButton icon="external-link" label="View on GitHub" onPress={() => openExternal(notes().releaseUrl)} />
-              <Show when={() => !!updateState.value.asset || updateReady()}>
+              <Show when={canDownload}>
                 {() => (
                   <PrimaryButton
                     label={() => updateReady() ? "Install & Restart"

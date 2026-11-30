@@ -161,7 +161,10 @@ fn translucent_chrome_aligns_the_header_and_blurs_one_layer_per_overlay() {
 
     let menu = click(&mut host, account);
     let modal = click(&mut host, text_point(&menu, "Release notes"));
-    assert_eq!(backdrop_rects(&modal), [[0., 0., 640., 800.]]);
+    // The scrim, then the glass close button and footer over the card.
+    let modal_blur = backdrop_rects(&modal);
+    assert_eq!(modal_blur.len(), 3, "{modal_blur:?}");
+    assert_eq!(modal_blur[0], [0., 0., 640., 800.]);
     assert!(has_fill(
         &modal,
         text_point(&modal, "Release notes"),
@@ -613,7 +616,9 @@ fn updater_modal_canvas_first(open: &str, label: &str, expected_width: f32) {
         Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
         _ => None,
     }).collect();
-    assert_eq!(backdrops.len(), 2, "{backdrops:?}");
+    // Release notes adds the glass footer and close button after the card.
+    let expected = if open == "releaseNotesOpen" { 4 } else { 2 };
+    assert_eq!(backdrops.len(), expected, "{backdrops:?}");
     assert_eq!(backdrops[0], ([0., 0., 640., 800.], 24.));
     let ([left, top, width, height], blur) = backdrops[1];
     assert!((width - expected_width).abs() < 1. && (blur - 16.).abs() < 0.1);
@@ -6478,4 +6483,60 @@ pub(crate) fn push_view_with_grids(host: &mut Host, view: &str, data: &Value) {
         feed_screen_grids(host, data);
     }
     host.push(json!({"view": view, "data": data}).to_string());
+}
+
+#[test]
+fn release_notes_inline_markdown_renders_as_spans() {
+    let script = format!(
+        r#"{APP}
+        viewportSize.value = [640, 800];
+        releaseNotesOpen.value = true;
+        mount(ReleaseNotesModal);
+    "#
+    );
+    let mut host = Host::with_request_handler(script, "{}".into(), TextEngine::default(), |_| {
+        Ok("ok".into())
+    })
+    .unwrap();
+    host.set_reduced_motion(true);
+    install_fonts(&mut host);
+    let mut state = updater::UpdateState::initial();
+    state.notes.summary = "Ahora con **sidebar** nuevo y `código`.".into();
+    state.notes.highlights = vec!["**Actualizaciones.** El sidebar avisa.".into()];
+    host.push(json!({"view": "update", "data": &state}).to_string());
+    let modal = frame(&mut host);
+    let runs = |text: &str| {
+        modal.items.iter().find_map(|item| match item {
+            Item::Text {
+                text: plain,
+                spans: Some(spans),
+                ..
+            } if plain == text => Some(spans.clone()),
+            _ => None,
+        })
+    };
+    let highlight = runs("Actualizaciones. El sidebar avisa.").expect("highlight runs");
+    assert!(
+        highlight
+            .iter()
+            .any(|span| span.text == "Actualizaciones." && span.weight == Some(500))
+    );
+    assert!(
+        highlight
+            .iter()
+            .any(|span| span.text == " El sidebar avisa.")
+    );
+    let summary = runs("Ahora con sidebar nuevo y código.").expect("summary runs");
+    assert!(
+        summary
+            .iter()
+            .any(|span| span.text == "sidebar" && span.weight == Some(500))
+    );
+    assert!(
+        summary
+            .iter()
+            .any(|span| span.text == "código" && span.family.as_deref() == Some("Geist Mono"))
+    );
+    assert!(!modal.items.iter().any(|item| matches!(item,
+        Item::Text { text, .. } if text.contains("**") || text.contains('`'))));
 }

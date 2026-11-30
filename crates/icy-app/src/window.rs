@@ -121,6 +121,12 @@ pub static HORIZONTAL_SCROLL_CAPTURE: std::sync::atomic::AtomicBool =
 
 pub static CANVAS_HOVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The pointer is over a link span or preview card in a terminal pane (set by its TSX). JSNIR takes
+/// those presses, so they are not mouse reports for the program. The grid under them is no signal:
+/// JSNIR resolves every cell to its pressable pane, so the cursor is the same over a link.
+pub static TERMINAL_OVERLAY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn canvas_gesture_capture() -> bool {
     CANVAS_HOVER.load(Ordering::Relaxed)
         && !PALETTE_CAPTURE.load(Ordering::Relaxed)
@@ -1153,7 +1159,8 @@ impl AppWindow {
         self.end_terminal_capture();
         let overlay = PALETTE_CAPTURE.load(Ordering::Relaxed)
             || OVERVIEW_CAPTURE.load(Ordering::Relaxed)
-            || modal_capture();
+            || modal_capture()
+            || TERMINAL_OVERLAY.load(Ordering::Relaxed);
         let Some(point) = point.filter(|_| !overlay && !self.modifiers.shift_key()) else {
             return false;
         };
@@ -1232,7 +1239,11 @@ impl AppWindow {
         }
         let selecting = self.term_selection.is_some_and(|s| s.held);
         let hover = point
-            .filter(|_| !selecting && !self.modifiers.shift_key())
+            .filter(|_| {
+                !selecting
+                    && !self.modifiers.shift_key()
+                    && !TERMINAL_OVERLAY.load(Ordering::Relaxed)
+            })
             .and_then(|p| self.terminal_hit(p).map(|t| (t, self.term_cell(&t, p))));
         match hover {
             Some((target, cell)) if self.term_hover != Some((target.session, cell)) => {

@@ -3617,6 +3617,11 @@ fn handle_request(
             window::CANVAS_HOVER.store(on, std::sync::atomic::Ordering::Relaxed);
             Ok("ok".into())
         }
+        "terminalOverlay" => {
+            let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
+            window::TERMINAL_OVERLAY.store(on, std::sync::atomic::Ordering::Relaxed);
+            Ok("ok".into())
+        }
         "metricsPointer" => {
             let id = payload
                 .get("id")

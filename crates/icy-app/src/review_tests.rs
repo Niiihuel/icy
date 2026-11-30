@@ -6677,3 +6677,73 @@ fn release_notes_inline_markdown_renders_as_spans() {
     assert!(!modal.items.iter().any(|item| matches!(item,
         Item::Text { text, .. } if text.contains("**") || text.contains('`'))));
 }
+
+/// Hovering a link span tells the host the press is JSNIR's (not a TUI's mouse report), and plain
+/// text beside it does not.
+#[test]
+fn terminal_link_hover_claims_the_press_for_jsnir() {
+    use jsnir::editor::PointSelection;
+
+    let (tx, rx) = mpsc::channel();
+    let mut host = Host::with_request_handler(format!("{APP}\nmount(() => TerminalPane({{sessionId: () => 1, focused: () => true, multiPane: () => false}}));"),
+        "{}".into(), TextEngine::default(), move |raw| {
+            tx.send(serde_json::from_str::<Value>(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        }).unwrap();
+    install_fonts(&mut host);
+    let link = json!({"kind": "file", "target": "DESIGN.md", "line": null, "col": null, "resolved": true, "image": false});
+    let screen = json!({"cols": 80, "rowsCount": 1, "cursorRow": 0, "cursorCol": 0, "cursorVisible": false, "rows": [
+        {"idx": 0, "plain": "DESIGN.md and", "links": [link], "spans": [
+            {"text": "DESIGN.md", "col": 0, "cells": 9, "fg": 0xffffffffu32, "bold": false, "underline": true, "link": true, "linkIndex": 0},
+            {"text": " and", "col": 9, "cells": 4, "fg": 0xffffffffu32, "bold": false, "underline": false, "link": false}]}]});
+    host.push(json!({"view": "screens", "data": {"1": screen}}).to_string());
+    let drawn = frame(&mut host);
+    let rect_of = |label: &str| {
+        drawn
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, rect, .. } if text.trim() == label => Some(*rect),
+                _ => None,
+            })
+            .expect("drawn")
+    };
+    let [x, y, w, h] = rect_of("DESIGN.md");
+    let [ax, ay, aw, ah] = rect_of("and");
+    rx.try_iter().for_each(drop);
+
+    let overlay = |requests: &[Value]| -> Vec<bool> {
+        requests
+            .iter()
+            .filter(|r| r["type"] == "terminalOverlay")
+            .map(|r| r["on"] == true)
+            .collect()
+    };
+    host.pointer_move(Some([ax + aw / 2., ay + ah / 2.]));
+    frame(&mut host);
+    assert_eq!(
+        overlay(&rx.try_iter().collect::<Vec<_>>()),
+        Vec::<bool>::new()
+    );
+
+    host.pointer_move(Some([x + w / 2., y + h / 2.]));
+    frame(&mut host);
+    assert_eq!(overlay(&rx.try_iter().collect::<Vec<_>>()), vec![true]);
+
+    host.pointer_move(Some([ax + aw / 2., ay + ah / 2.]));
+    frame(&mut host);
+    assert_eq!(overlay(&rx.try_iter().collect::<Vec<_>>()), vec![false]);
+
+    // The JSNIR press still opens the link, which is what the host now keeps for it.
+    host.pointer_move(Some([x + w / 2., y + h / 2.]));
+    host.pointer_down(PointSelection::Place);
+    host.pointer_up();
+    frame(&mut host);
+    let requests: Vec<_> = rx.try_iter().collect();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["type"] == "open" && r["path"] == "DESIGN.md"),
+        "{requests:?}"
+    );
+}

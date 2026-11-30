@@ -66,6 +66,23 @@ function TerminalGrid(props: BoxProps): Element {
   };
 }
 
+// Link spans and preview cards under the pointer: the host then gives the press to JSNIR, not to
+// a TUI's mouse reports (window.rs `terminal_button`). Counted, since enter/leave order between
+// elements is not guaranteed.
+let overlayHovers = 0;
+function overlayPointer(): (inside: boolean) => void {
+  let inside = false;
+  const set = (next: boolean) => {
+    if (next === inside) return;
+    inside = next;
+    const before = overlayHovers > 0;
+    overlayHovers += next ? 1 : -1;
+    if (before !== overlayHovers > 0) requestHost({ type: "terminalOverlay", on: overlayHovers > 0 });
+  };
+  onCleanup(() => set(false));
+  return set;
+}
+
 const terminalLinkKeys = new WeakMap<DetectedLink, string>();
 
 function terminalLinkKey(link: DetectedLink | undefined): string {
@@ -116,7 +133,9 @@ function TerminalCellRuns(props: {
           const hover = linkIndex === undefined || !link || !onLinkHover ? undefined : (inside: boolean) => {
             hovered = inside;
             onLinkHover(linkIndex, spanId, inside);
+            overlay?.(inside);
           };
+          const overlay = hover ? overlayPointer() : undefined;
           if (hover) onCleanup(() => { if (hovered) hover(false); });
           // Pure background fill spans (shaded TUI panels, borders, padding) need no text node.
           if (blank && !link) {
@@ -419,7 +438,8 @@ function TerminalPane(props: {
             if (previewUse !== undefined) hideUrlPreview(previewUse);
             previewUse = undefined;
           };
-          effect(() => { if (!hovered.value) releasePreview(); });
+          const cardOver = overlayPointer();
+          effect(() => { if (!hovered.value) { releasePreview(); cardOver(false); } });
           onCleanup(releasePreview);
           const dismissPreview = () => {
             ++hoverToken;
@@ -516,11 +536,12 @@ function TerminalPane(props: {
                 <Dynamic value={() => (imageLink() ? "image" : codeLink() ? "code" : urlLink() ? "url" : "")}>
                   {(kind) =>
                     kind === "image" ? (
-                      <ImagePreviewCard path={() => imageLink()?.target ?? ""} />
+                      <ImagePreviewCard path={() => imageLink()?.target ?? ""} onHover={cardOver} />
                     ) : kind === "code" ? (
                       <CodePreviewCard
                         link={codeLink}
                         sessionId={props.sessionId}
+                        onHover={cardOver}
                         onOpen={() => {
                           const code = codeLink();
                           dismissPreview();
@@ -531,6 +552,7 @@ function TerminalPane(props: {
                       <UrlPreviewCard url={() => urlLink()?.target ?? ""}
                         onHover={(inCard) => {
                           cardHovered = inCard;
+                          cardOver(inCard);
                           if (!inCard && !inside.get(pointed.value?.index ?? -1)) leavePreview();
                         }}
                         onOpen={() => {
@@ -692,7 +714,7 @@ function openScreenImages(screen: ScreenView, clicked: string, sessionId: number
 }
 
 // Hover preview for an image path: thumbnail (fit 280x180), file name and pixel size.
-function ImagePreviewCard(props: { path: () => string }): Element {
+function ImagePreviewCard(props: { path: () => string; onHover?: (inside: boolean) => void }): Element {
   const entry = () => fileImages.value[props.path()];
   const fit = () => {
     const e = entry();
@@ -703,6 +725,7 @@ function ImagePreviewCard(props: { path: () => string }): Element {
   return (
     <Column
       style={{ padding: [6, 6, 8, 6], gap: 6 }}
+      onHover={props.onHover}
       paint={() => ({
         radius: radii.lg,
         ...popupMaterial(palette().appBg),
@@ -830,6 +853,7 @@ function UrlPreviewCard(props: { url: () => string; onHover: (inside: boolean) =
 function CodePreviewCard(props: {
   link: () => DetectedLink | undefined;
   sessionId: () => number;
+  onHover?: (inside: boolean) => void;
   onOpen?: () => void;
 }): Element {
   const layout = codePreviewLayout;
@@ -869,6 +893,7 @@ function CodePreviewCard(props: {
   return (
     <Column
       style={{ width: layout.width, padding: layout.padding, gap: layout.gap }}
+      onHover={props.onHover}
       onPress={props.onOpen}
       paint={() => ({
         radius: radii.lg,

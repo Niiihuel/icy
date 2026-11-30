@@ -3477,6 +3477,13 @@ fn handle_request(
         "paletteKeys" => {
             let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
             window::PALETTE_CAPTURE.store(on, Ordering::Relaxed);
+            // A palette list takes the wheel until its folder browser hands it back (`paletteWheel`).
+            window::PALETTE_WHEEL_CAPTURE.store(on, Ordering::Relaxed);
+            Ok("ok".into())
+        }
+        "paletteWheel" => {
+            let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
+            window::PALETTE_WHEEL_CAPTURE.store(on, Ordering::Relaxed);
             Ok("ok".into())
         }
         "browser" => {

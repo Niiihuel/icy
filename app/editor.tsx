@@ -538,10 +538,12 @@ function SourceEditor(props: { spec: TileSpec; doc: () => ViewerView; paintOffse
     <Column style={{ grow: 1, minHeight: 0, minWidth: 0 }}>
       <Column ref={(id) => { bodyId = id; }} style={{ grow: 1, minHeight: 0, minWidth: 0 }}
         onContextMenu={({ x, y }) => {
-          // The pointer is in window space; the anchor sits in the body column.
+          // The pointer is in window space. The anchor sits in the body column, whose Taffy origin
+          // is `jsnir.columns` plus the pane's paint offset (a tiled pane is drawn at its rect).
+          const [px, py] = props.paintOffset?.() ?? [0, 0];
           const ox = bodyId === undefined ? 0 : jsnir.columns.x[bodyId] ?? 0;
           const oy = bodyId === undefined ? 0 : jsnir.columns.y[bodyId] ?? 0;
-          contextAt.value = [x - ox, y - oy];
+          contextAt.value = [x - px - ox, y - py - oy];
           contextOpen.value = true;
         }}>
         <Dynamic value={editing} style={{ grow: 1, minHeight: 0, minWidth: 0 }}>

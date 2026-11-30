@@ -468,6 +468,15 @@ function popupMaterial(color: number): Paint {
       backdropSaturation: floatingLayout.saturation };
 }
 
+// Every search field (file search, palette and overview filters, workspace switcher): the popup glass
+// with a hairline edge that lights to `hoverBorder` on hover. Never an opaque fill over a translucent panel.
+function searchFieldPaint(): Paint {
+  return {
+    radius: radii.md, ...popupMaterial(palette().appBg), edge: palette().border, edgeWidth: spacing.hairline,
+    hover: { edge: hoverBorder() }, transitions: [smoothTransition("edge", motion.fast)],
+  };
+}
+
 function modalScrim(): Paint {
   return windowTransparency() > 0
     ? { background: chromeTint(palette().backdrop, glassChrome.scrimAlpha), backdropBlur: floatingLayout.backdropBlur }
@@ -849,6 +858,9 @@ const wheelPickerLayout = {
   fadePower: 2,
   // Viewport height: about five rows visible. Rows turned 90° or more are hidden.
   height: spacing.toolbar * 5,
+  // Touchpad pixels per list step (a wheel notch is one step). Mirrored as PALETTE_WHEEL_STEP_PX
+  // in crates/icy-app/src/window.rs; close to the row pitch of the palettes.
+  wheelStepPx: 44,
 };
 
 // "Workspace 2 / 6 · name" pill shown at the bottom after a workspace switch.

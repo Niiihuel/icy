@@ -149,6 +149,8 @@ Todo botón, pestaña y menú de `app/` usa estos componentes y tokens. No se cr
 - **Select / Combobox:** `height: 36px`, `padding: 8px 12px`, `border-radius: 6px`, `box-shadow: 0 1px 2px #0000000d`. `focus-visible` → borde `--ring` + halo `0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent)`.
 - **Composer (`Ask Rune`):** contenedor `--ac-card-bg`, `border: .5px solid var(--ac-border)`, `border-radius: 18px`, `padding: 10px`, `gap: 12px`, `min-height: 106px`, sombra doble (`0 1px 2px, 0 6px 20px -6px`) que crece en `:focus` (`0 14px 34px -10px`). Textarea `14px` / `line-height: 22px`.
 
+- **Campo de búsqueda (`searchFieldPaint()` en `app/theme.ts`):** es el único pintado de los campos de búsqueda dentro de un panel o tarjeta: búsqueda de archivos, selector de workspaces y los campos de la paleta. Usa el material de los popups (`popupMaterial(appBg)`): fondo `appBg` al `72%` (`floatingLayout.surfaceAlpha`), o `56%` con transparencia activa, con desenfoque `floatingLayout.surfaceBlur` y saturación `floatingLayout.saturation`. Borde `spacing.hairline` en `--ac-border`, que pasa a `hoverBorder()` al pasar el puntero, y radio `radii.md`. Nunca un relleno opaco sobre un panel translúcido. La barra de filtro del Overview usa `floatingSurface()` porque es una pieza flotante con sombra.
+
 ### Cards, Tablas, Tabs, Dropdowns, Modales, Tooltips y Controles
 - **Metric Card:** `--ac-card-bg`, `border: .5px solid var(--ac-border)`, `border-radius: 8px`, `padding: 12px 16px`, `height: 144px`. `hover` → borde `color-mix(in oklab, var(--ac-text-muted) 40%, transparent)`.
 - **Rich Card:** `border-radius: 12px`, `padding: 16px`, `gap: 14px`, `box-shadow: 0 1px 2px #0000000d`; `hover` → `shadow-sm` + borde atenuado.

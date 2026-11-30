@@ -111,6 +111,9 @@ fn chord_of(key: &KeyEvent, mods: ModifiersState) -> Option<Chord> {
 pub static MODAL_CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static PALETTE_CAPTURE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// A palette list (`WheelList`) takes the wheel; the folder browser keeps native scrolling.
+pub static PALETTE_WHEEL_CAPTURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 pub static OVERVIEW_CAPTURE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 pub static HORIZONTAL_SCROLL_CAPTURE: std::sync::atomic::AtomicBool =
@@ -229,6 +232,25 @@ const OVERVIEW_TOUCHPAD_STEP: f32 = 160.0;
 
 /// Lines a wheel notch scrolls in a terminal (xterm, alacritty and most terminals use 3).
 const TERMINAL_LINES_PER_NOTCH: f32 = 3.0;
+
+/// Touchpad pixels per palette list step. Mirrors `wheelPickerLayout.wheelStepPx` in app/theme.ts.
+const PALETTE_WHEEL_STEP_PX: f32 = 44.0;
+
+/// Whole palette list steps for one wheel delta, positive = up (as `overview_wheel`). A line notch
+/// is one step; pixels add up in `residue` (in steps), so a slow swipe still moves the list.
+fn palette_wheel_steps(delta: MouseScrollDelta, scale: f64, residue: &mut f32) -> i32 {
+    let turn = match delta {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(p) => p.to_logical::<f32>(scale).y / PALETTE_WHEEL_STEP_PX,
+    };
+    if !turn.is_finite() {
+        return 0;
+    }
+    *residue += turn;
+    let whole = residue.trunc();
+    *residue -= whole;
+    whole as i32
+}
 
 /// Alt+1…9 in the overview: the workspace with that number (`workspace:N` in `ui.tsx`).
 fn overview_workspace_digit(key: &KeyEvent) -> Option<&'static str> {
@@ -503,6 +525,8 @@ struct AppWindow {
     release_glow: crate::release_glow::Sampler,
     /// Touchpad pixels not yet worth a whole terminal line.
     terminal_scroll: f32,
+    /// Palette wheel steps not yet worth a whole list step.
+    palette_wheel: f32,
     ime_area: ImeArea,
     window_focused: bool,
     ime_enabled: bool,
@@ -555,6 +579,7 @@ impl AppWindow {
             release_blast: PixelBlast::release(),
             release_glow: crate::release_glow::Sampler::default(),
             terminal_scroll: 0.0,
+            palette_wheel: 0.0,
             ime_area: ImeArea::default(),
             window_focused: true,
             ime_enabled: false,
@@ -923,6 +948,23 @@ impl AppWindow {
         let palette = PALETTE_CAPTURE.load(Ordering::Relaxed);
         let overview = !palette && OVERVIEW_CAPTURE.load(Ordering::Relaxed);
         let overlay = palette || overview;
+        if palette && PALETTE_WHEEL_CAPTURE.load(Ordering::Relaxed) {
+            // Delivered like the keyboard's up/down, so selection, springs and headings behave the same.
+            let steps = palette_wheel_steps(
+                delta,
+                surface.window.scale_factor(),
+                &mut self.palette_wheel,
+            );
+            let action = if steps > 0 { "up" } else { "down" };
+            for _ in 0..steps.unsigned_abs() {
+                self.host
+                    .push(format!(r#"{{"view":"modalKey","data":"{action}"}}"#));
+            }
+            if steps != 0 {
+                self.request_redraw();
+            }
+            return;
+        }
         if canvas_gesture_capture() {
             let delta = if y == 0. { x } else { y };
             if delta.is_finite() && delta != 0. {
@@ -2104,5 +2146,51 @@ impl FrameStats {
             last: self.last,
             ..Self::new()
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::dpi::PhysicalPosition;
+
+    fn pixels(y: f64) -> MouseScrollDelta {
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., y))
+    }
+
+    #[test]
+    fn line_notches_step_once_each_and_keep_their_direction() {
+        let mut residue = 0.0;
+        assert_eq!(
+            palette_wheel_steps(MouseScrollDelta::LineDelta(0., 1.), 1.0, &mut residue),
+            1
+        );
+        assert_eq!(
+            palette_wheel_steps(MouseScrollDelta::LineDelta(0., -2.), 1.0, &mut residue),
+            -2
+        );
+        assert_eq!(residue, 0.0);
+    }
+
+    #[test]
+    fn pixel_deltas_accumulate_until_a_whole_step() {
+        let mut residue = 0.0;
+        // Three 11 px touchpad events make 33 px, less than one 44 px step; the fourth makes 44.
+        let early: i32 = (0..3)
+            .map(|_| palette_wheel_steps(pixels(-11.), 1.0, &mut residue))
+            .sum();
+        assert_eq!(early, 0);
+        assert_eq!(palette_wheel_steps(pixels(-11.), 1.0, &mut residue), -1);
+        assert_eq!(residue, 0.0);
+    }
+
+    #[test]
+    fn non_finite_deltas_do_nothing() {
+        let mut residue = 0.0;
+        assert_eq!(
+            palette_wheel_steps(MouseScrollDelta::LineDelta(0., f32::NAN), 1.0, &mut residue),
+            0
+        );
+        assert_eq!(residue, 0.0);
     }
 }

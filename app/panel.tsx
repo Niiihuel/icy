@@ -282,7 +282,7 @@ function FilesTreeView(props: { cwd: string }): Element {
 
   return (
     <Column style={{ grow: 1, minHeight: 0 }}>
-      {/* Search wrapper: 28px height, hairline border, appBg surface, hoverBorder on hover. */}
+      {/* Search wrapper: 28px height, hairline border, glass field (`searchFieldPaint`). */}
       <Row
         style={{ padding: layout.searchPadding, shrink: 0 }}
         paint={() => ({ edge: palette().border, edgeWidth: spacing.hairline, edgeSides: [0, 0, 1, 0] })}
@@ -296,14 +296,7 @@ function FilesTreeView(props: { cwd: string }): Element {
             align: "center",
             gap: layout.iconGap,
           }}
-          paint={() => ({
-            radius: radii.md,
-            background: palette().appBg,
-            edge: palette().border,
-            edgeWidth: spacing.hairline,
-            hover: { edge: hoverBorder() },
-            transitions: [smoothTransition("edge", motion.fast)],
-          })}
+          paint={searchFieldPaint}
         >
           <Glyph name="search" size={layout.rowIcon} color={() => palette().textMuted} />
           <TextInput

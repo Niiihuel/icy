@@ -223,8 +223,8 @@ function wheelPose(distance: number, pitch: number, rowHeight: number, centre: n
 }
 
 // A list picker on a cylinder: the rows roll under a fixed highlight line at the centre of the
-// viewport. A click picks a row; the keyboard steps through `wheelStep`.
-// shortcut: no mouse-wheel stepping, JSNIR does not send wheel events to TSX (ARCHITECTURE item 10).
+// viewport. A click picks a row; the keyboard and the wheel step through `wheelStep`. The host turns
+// wheel deltas into up/down `modalKey`s (JSNIR does not send wheel events to TSX, ARCHITECTURE item 10).
 function WheelList<T extends WheelItem>(props: { items: () => T[]; selected: () => string | undefined;
   pitch: number; rowHeight: number; inset: number; width: () => number; height: () => number;
   onPick: (item: T) => void; row: (item: () => T, selected: () => boolean) => Element }): Element {
@@ -335,7 +335,10 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
   };
   const back = () => {
     if (mode === "folder") closePalette();
-    else folder.value = undefined;
+    else {
+      folder.value = undefined;
+      requestHost({ type: "paletteWheel", on: true });
+    }
   };
   const handleKey = (action: string) => {
     if (action === "escape") (folder.value ? back() : closePalette());
@@ -348,6 +351,8 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
   onCleanup(() => {
     if (paletteKeyHandler === handleKey) paletteKeyHandler = undefined;
   });
+  // The wheel steps the results; the folder browser scrolls natively, so it hands the wheel back.
+  effect(() => { if (folder.value) requestHost({ type: "paletteWheel", on: false }); });
   const placeholder = mode === "sessions" ? "Search sessions"
     : mode === "new-session" ? "Search agents or terminal" : "Search or enter a URL";
   // The wheel's height follows its results; an empty result set shows one line.
@@ -464,8 +469,7 @@ function WorkspaceSwitcherBody(): Element {
       <Column style={{ grow: 1, gap: layout.gap, padding: layout.inset }}>
         <Row style={{ height: layout.searchHeight, padding: [0, layout.gap, 0, layout.gap],
           align: "center", gap: layout.gap, shrink: 0 }}
-          paint={() => ({ background: palette().appBg, edge: palette().border,
-            edgeWidth: spacing.hairline, radius: radii.md })}>
+          paint={searchFieldPaint}>
           <Glyph name="search" size={floatingLayout.icon} color={() => palette().textMuted} />
           <TextInput autoFocus retainOnSubmit value=""
             style={{ grow: 1, minWidth: 0, height: spacing.controlLg }}

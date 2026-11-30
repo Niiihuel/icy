@@ -569,10 +569,16 @@ fn updater_modal_click(host: &mut Host, point: [f32; 2]) {
 }
 
 fn updater_modal_label(frame: &Frame, label: &str) -> [f32; 2] {
-    frame.items.iter().find_map(|item| match item {
-        Item::Text { text, rect, .. } if text == label => Some([rect[0] + 4., rect[1] + rect[3] / 2.]),
-        _ => None,
-    }).unwrap_or_else(|| panic!("missing {label}"))
+    frame
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Text { text, rect, .. } if text == label => {
+                Some([rect[0] + 4., rect[1] + rect[3] / 2.])
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {label}"))
 }
 
 fn updater_modal_overscales(host: &mut Host, label: &str) -> bool {
@@ -585,9 +591,16 @@ fn updater_modal_overscales(host: &mut Host, label: &str) -> bool {
         for item in &rendered.items {
             match item {
                 Item::PushLayer { opacity, .. } => layers.push(*opacity),
-                Item::PopLayer => { layers.pop(); }
-                Item::Text { text, zoom, .. } if text == label && *zoom > 1.01
-                    && layers.iter().any(|opacity| *opacity > 0. && *opacity < 1.) => return true,
+                Item::PopLayer => {
+                    layers.pop();
+                }
+                Item::Text { text, zoom, .. }
+                    if text == label
+                        && *zoom > 1.01
+                        && layers.iter().any(|opacity| *opacity > 0. && *opacity < 1.) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -610,12 +623,19 @@ fn updater_modal_canvas_first(open: &str, label: &str, expected_width: f32) {
     let (mut host, _rx) = updater_modal_host(open, [640, 800]);
     frame(&mut host);
     open_updater_modal(&mut host);
-    assert!(updater_modal_overscales(&mut host, label), "{label} must enter with fade and overscale");
+    assert!(
+        updater_modal_overscales(&mut host, label),
+        "{label} must enter with fade and overscale"
+    );
     let settled = frame(&mut host);
-    let backdrops: Vec<_> = settled.items.iter().filter_map(|item| match item {
-        Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
-        _ => None,
-    }).collect();
+    let backdrops: Vec<_> = settled
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
+            _ => None,
+        })
+        .collect();
     // Release notes adds the glass footer and close button after the card.
     let expected = if open == "releaseNotesOpen" { 4 } else { 2 };
     assert_eq!(backdrops.len(), expected, "{backdrops:?}");
@@ -625,14 +645,20 @@ fn updater_modal_canvas_first(open: &str, label: &str, expected_width: f32) {
     assert!((left + width / 2. - 320.).abs() < 1. && (top + height / 2. - 400.).abs() < 1.);
     assert!(!host.focused());
     updater_modal_click(&mut host, [left + width / 2., top + 4.]);
-    assert!(text_top(&frame(&mut host), label).is_some(), "card clicks do not dismiss");
+    assert!(
+        text_top(&frame(&mut host), label).is_some(),
+        "card clicks do not dismiss"
+    );
     // Release notes listens to Escape; restart deliberately retains its pointer-only dismissal.
     host.escape();
     if open == "restartConfirmOpen" {
         assert!(text_top(&frame(&mut host), label).is_some());
         updater_modal_click(&mut host, [5., 5.]);
     }
-    assert!(updater_modal_overscales(&mut host, label), "{label} must exit with fade and overscale");
+    assert!(
+        updater_modal_overscales(&mut host, label),
+        "{label} must exit with fade and overscale"
+    );
     assert!(text_top(&frame(&mut host), label).is_none());
     assert!(!host.focused());
 }
@@ -651,18 +677,37 @@ fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
     state.available_version = "2.0.0".into();
     state.stage = "downloading".into();
     state.progress = 42;
-    state.asset = Some(updater::ReleaseAsset { url: "https://example.com/update".into(), size: 1, sha256: String::new() });
+    state.asset = Some(updater::ReleaseAsset {
+        url: "https://example.com/update".into(),
+        size: 1,
+        sha256: String::new(),
+    });
     state.notes.highlights = (0..30).map(|i| format!("Release highlight {i}")).collect();
     host.push(json!({"view": "update", "data": &state}).to_string());
     open_updater_modal(&mut host);
     let notes = frame(&mut host);
-    let requests = || rx.try_iter().filter(|r| matches!(r["type"].as_str(), Some("openExternal" | "downloadUpdate" | "confirmRestartUpdate"))).collect::<Vec<_>>();
+    let requests = || {
+        rx.try_iter()
+            .filter(|r| {
+                matches!(
+                    r["type"].as_str(),
+                    Some("openExternal" | "downloadUpdate" | "confirmRestartUpdate")
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     let github = updater_modal_label(&notes, "View on GitHub");
     updater_modal_click(&mut host, github);
     frame(&mut host);
-    assert_eq!(requests(), [json!({"type": "openExternal", "url": state.notes.release_url})]);
+    assert_eq!(
+        requests(),
+        [json!({"type": "openExternal", "url": state.notes.release_url})]
+    );
     updater_modal_click(&mut host, updater_modal_label(&notes, "Downloading 42%"));
-    assert_eq!(updater_modal_label(&frame(&mut host), "View on GitHub"), github);
+    assert_eq!(
+        updater_modal_label(&frame(&mut host), "View on GitHub"),
+        github
+    );
     assert!(requests().is_empty());
     host.pointer_move(Some([100., 150.]));
     assert!(host.wheel(10_000.));
@@ -677,11 +722,14 @@ fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
     let confirm = frame(&mut host);
     assert!(text_top(&confirm, "Release notes").is_none());
     assert!(requests().is_empty());
-    assert!(confirm.items.iter().any(|item| matches!(item,
-        Item::Backdrop { rect: [left, top, width, height], blur, .. }
-            if *left >= 16. && *top >= 16. && left + width <= 344. && top + height <= 344.
-                && (*blur - 16.).abs() < 0.1
-    )), "restart card must fit the narrow viewport");
+    assert!(
+        confirm.items.iter().any(|item| matches!(item,
+            Item::Backdrop { rect: [left, top, width, height], blur, .. }
+                if *left >= 16. && *top >= 16. && left + width <= 344. && top + height <= 344.
+                    && (*blur - 16.).abs() < 0.1
+        )),
+        "restart card must fit the narrow viewport"
+    );
     updater_modal_click(&mut host, updater_modal_label(&confirm, "Later"));
     assert!(text_top(&frame(&mut host), "Restart & Install Now").is_none());
     assert!(requests().is_empty());
@@ -691,7 +739,10 @@ fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
     updater_modal_click(&mut host, updater_modal_label(&ready, "Install & Restart"));
     let confirm = frame(&mut host);
     assert!(requests().is_empty());
-    updater_modal_click(&mut host, updater_modal_label(&confirm, "Restart & Install Now"));
+    updater_modal_click(
+        &mut host,
+        updater_modal_label(&confirm, "Restart & Install Now"),
+    );
     assert!(text_top(&frame(&mut host), "Restart & Install Now").is_none());
     assert_eq!(requests(), [json!({"type": "confirmRestartUpdate"})]);
 }
@@ -2045,12 +2096,18 @@ fn launcher_and_session_search_keep_the_tiling_until_selection() {
         })
         .expect("selection band");
     assert!(band[1] <= terminal[1] && terminal[1] + terminal[3] <= band[1] + band[3] + 0.5);
-    assert!(claude[1] > terminal[1], "rows below the selection roll under the band");
+    assert!(
+        claude[1] > terminal[1],
+        "rows below the selection roll under the band"
+    );
     host.pointer_move(Some([claude[0] + 4., claude[1] + 4.]));
     let hovered = frame(&mut host);
     assert!(label(&hovered, "Claude Code").is_some());
     // shortcut: the wheel list has no mouse-wheel stepping yet (ARCHITECTURE item 10).
-    assert!(!host.wheel_smooth(40.), "the wheel list is not a scroll box");
+    assert!(
+        !host.wheel_smooth(40.),
+        "the wheel list is not a scroll box"
+    );
     host.push(json!({"view": "screen", "data": screen}).to_string());
     let updated = frame(&mut host);
     assert!(label(&updated, "Claude Code").is_some());
@@ -2625,10 +2682,7 @@ fn canvas_host_load_replies_synchronously_with_empty_board() {
         root.path(),
         &[json!({"type": "canvasLoad", "workspace": "project"})],
     );
-    canvas_assert_loaded(
-        &replies[0],
-        json!({"notes": [], "links": [], "next_id": 0}),
-    );
+    canvas_assert_loaded(&replies[0], json!({"notes": [], "links": [], "next_id": 0}));
 }
 
 #[test]
@@ -2665,7 +2719,8 @@ fn canvas_host_save_reports_corruption_and_preserves_original_bytes() {
 fn canvas_host_isolates_workspaces() {
     let root = tempfile::tempdir().unwrap();
     let a = canvas_test_board();
-    let b = json!({"notes": [{"id": 0, "x": 5.5, "y": 6.5, "text": "B"}], "links": [], "next_id": 1});
+    let b =
+        json!({"notes": [{"id": 0, "x": 5.5, "y": 6.5, "text": "B"}], "links": [], "next_id": 1});
     let replies = canvas_host_replies(
         root.path(),
         &[
@@ -2738,9 +2793,7 @@ fn canvas_view_loads_on_mount_and_saves_each_mutation() {
     frame(&mut host);
 
     let mut expected = vec![load];
-    let save = |board: &Value| {
-        json!({"type": "canvasSave", "workspace": "/project/with spaces", "board": board})
-    };
+    let save = |board: &Value| json!({"type": "canvasSave", "workspace": "/project/with spaces", "board": board});
     board["notes"]
         .as_array_mut()
         .unwrap()
@@ -2783,32 +2836,33 @@ fn canvas_gesture_board() -> Value {
 fn canvas_gesture_host(root: &Path, board: Option<&Value>) -> Host {
     if let Some(board) = board {
         assert_eq!(
-            canvas_host_replies(root, &[json!({"type": "canvasSave", "workspace": "project", "board": board})]),
+            canvas_host_replies(
+                root,
+                &[json!({"type": "canvasSave", "workspace": "project", "board": board})]
+            ),
             [json!({"ok": "ok"})]
         );
     }
     let manager = canvas_test_manager(root);
     let (events, _rx) = mpsc::channel();
-    let script = format!(r#"{APP}
+    let script = format!(
+        r#"{APP}
         mount(() => Box({{ style: {{grow: 1}}, children: Box({{
             style: {{position: 'absolute', left: 0, top: 0, width: 440, height: 640}},
             paint: {{x: 170, y: 95}},
             children: TileBody({{id: 2, spec: {{kind: 'canvas', cwd: 'project'}}, paintOffset: () => [170, 95]}}),
         }}) }}));
-    "#);
-    let mut host = Host::with_request_handler(
-        script,
-        "{}".into(),
-        TextEngine::default(),
-        move |raw| {
+    "#
+    );
+    let mut host =
+        Host::with_request_handler(script, "{}".into(), TextEngine::default(), move |raw| {
             let request: Value = serde_json::from_str(&raw).unwrap();
             match request["type"].as_str() {
                 Some("canvasLoad" | "canvasSave") => handle_request(&raw, &manager, &events),
                 _ => Ok("ok".into()),
             }
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     install_fonts(&mut host);
     host.push(json!({"view": "viewport", "data": [640, 800]}).to_string());
     frame(&mut host);
@@ -2816,7 +2870,10 @@ fn canvas_gesture_host(root: &Path, board: Option<&Value>) -> Host {
 }
 
 fn canvas_gesture_assert_saved(root: &Path, board: Value) {
-    let replies = canvas_host_replies(root, &[json!({"type": "canvasLoad", "workspace": "project"})]);
+    let replies = canvas_host_replies(
+        root,
+        &[json!({"type": "canvasLoad", "workspace": "project"})],
+    );
     canvas_assert_loaded(&replies[0], board);
 }
 
@@ -2851,7 +2908,10 @@ fn canvas_gesture_double_click(host: &mut Host, point: [f32; 2]) {
 }
 
 fn canvas_gesture_has_label(frame: &Frame, label: &str) -> bool {
-    frame.items.iter().any(|item| matches!(item, Item::Text { text, .. } if text == label))
+    frame
+        .items
+        .iter()
+        .any(|item| matches!(item, Item::Text { text, .. } if text == label))
 }
 
 #[test]
@@ -2862,7 +2922,11 @@ fn canvas_gesture_double_click_creates_and_opens_at_camera_coordinates() {
     canvas_gesture_click_label(&mut host, "+");
     canvas_pane_label(&frame(&mut host), "125%");
     let origin = canvas_gesture_origin(&mut host);
-    canvas_gesture_drag(&mut host, canvas_gesture_point(origin, 40., 320.), canvas_gesture_point(origin, 64., 338.));
+    canvas_gesture_drag(
+        &mut host,
+        canvas_gesture_point(origin, 40., 320.),
+        canvas_gesture_point(origin, 64., 338.),
+    );
     let origin = canvas_gesture_origin(&mut host);
     let point = canvas_gesture_point(origin, 100., 225.);
     updater_modal_click(&mut host, canvas_gesture_point(origin, 20., 225.));
@@ -2873,9 +2937,12 @@ fn canvas_gesture_double_click_creates_and_opens_at_camera_coordinates() {
     let rendered = frame(&mut host);
     canvas_pane_label(&rendered, "Write a note…");
     assert!(host.focused(), "a new note is ready for typing");
-    canvas_gesture_assert_saved(root.path(), json!({"notes": [
+    canvas_gesture_assert_saved(
+        root.path(),
+        json!({"notes": [
         {"id": 0, "x": 80.0, "y": 180.0, "text": ""}
-    ], "links": [], "next_id": 1}));
+    ], "links": [], "next_id": 1}),
+    );
 }
 
 #[test]
@@ -2889,12 +2956,17 @@ fn canvas_gesture_typing_commits_on_blur_and_escape() {
         canvas_gesture_double_click(&mut host, canvas_gesture_point(origin, 64., 300.));
         assert!(host.focused(), "note editor never opened");
         host.edit(&[EditorEvent::Insert("draft text".into())]);
-        assert!(frame(&mut host).items.iter().any(|item| {
-            matches!(item, Item::Editor { frame, .. } if frame.bitmap.is_some())
-        }));
+        assert!(
+            frame(&mut host).items.iter().any(|item| {
+                matches!(item, Item::Editor { frame, .. } if frame.bitmap.is_some())
+            })
+        );
         assert_eq!(host.ime_state().surrounding.unwrap().text, "draft text");
         let mut expected = board;
-        expected["notes"].as_array_mut().unwrap().push(json!({"id": 2, "x": 64.0, "y": 300.0, "text": ""}));
+        expected["notes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": 2, "x": 64.0, "y": 300.0, "text": ""}));
         expected["next_id"] = json!(3);
         canvas_gesture_assert_saved(root.path(), expected.clone());
         if escape {
@@ -2939,8 +3011,14 @@ fn canvas_gesture_handle_links_notes_but_ignores_self_and_duplicate() {
     let point = |x, y| canvas_gesture_point(origin, x, y);
     let fills_between = |frame: &Frame| {
         let [x, y] = point(208., 176.);
-        frame.items.iter().filter(|item| matches!(item, Item::Fill { rect: [left, top, width, height], .. }
-            if x >= *left && x < left + width && y >= *top && y < top + height)).count()
+        frame
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item, Item::Fill { rect: [left, top, width, height], .. }
+            if x >= *left && x < left + width && y >= *top && y < top + height)
+            })
+            .count()
     };
     let before = fills_between(&frame(&mut host));
     let start = point(164., 156.);
@@ -2948,7 +3026,11 @@ fn canvas_gesture_handle_links_notes_but_ignores_self_and_duplicate() {
     assert_eq!(fills_between(&frame(&mut host)), before);
     canvas_gesture_assert_saved(root.path(), board.clone());
     canvas_gesture_drag(&mut host, start, point(268., 168.));
-    assert_eq!(fills_between(&frame(&mut host)), before + 1, "missing visible connector");
+    assert_eq!(
+        fills_between(&frame(&mut host)),
+        before + 1,
+        "missing visible connector"
+    );
     board["links"] = json!([{"from": 0, "to": 1}]);
     canvas_gesture_assert_saved(root.path(), board.clone());
     canvas_gesture_drag(&mut host, point(372., 156.), point(60., 168.));
@@ -3025,7 +3107,11 @@ fn canvas_pane_host() -> (Host, mpsc::Receiver<Value>, Workspaces) {
     let mut host =
         Host::with_request_handler(APP.into(), "{}".into(), TextEngine::default(), move |raw| {
             let request: Value = serde_json::from_str(&raw).unwrap();
-            let response = if request["type"] == "openTile" { "2" } else { "ok" };
+            let response = if request["type"] == "openTile" {
+                "2"
+            } else {
+                "ok"
+            };
             tx.send(request).unwrap();
             Ok(response.into())
         })
@@ -3037,9 +3123,12 @@ fn canvas_pane_host() -> (Host, mpsc::Receiver<Value>, Workspaces) {
         ("viewport", json!([640, 800])),
         ("workspace", json!("/project")),
         ("tiling", json!(tiling.snapshot())),
-        ("sessions", json!({"activeId": 1, "archivedCount": 0, "items": [
-            {"id": 1, "title": "Shell", "cli": "terminal", "cwd": "/project", "alive": true}
-        ]})),
+        (
+            "sessions",
+            json!({"activeId": 1, "archivedCount": 0, "items": [
+                {"id": 1, "title": "Shell", "cli": "terminal", "cwd": "/project", "alive": true}
+            ]}),
+        ),
     ] {
         host.push(json!({"view": view, "data": data}).to_string());
     }
@@ -3093,7 +3182,9 @@ fn canvas_pane_opens_from_launcher_and_sidebar() {
         // Flush the host's queued pointer events before draining the request channel.
         frame(&mut host);
         assert_eq!(
-            rx.try_iter().filter(|r| r["type"] == "openTile").collect::<Vec<_>>(),
+            rx.try_iter()
+                .filter(|r| r["type"] == "openTile")
+                .collect::<Vec<_>>(),
             [json!({"type": "openTile", "stack": false, "cwd": "/project"})],
             "{entry}"
         );
@@ -3129,7 +3220,10 @@ fn canvas_pane_camera_buttons_drag_and_host_gestures() {
     host.pointer_up();
     let panned = canvas_pane_label(&frame(&mut host), "Workspace origin");
     assert_eq!([panned[0] - x, panned[1] - y], [24., 18.]);
-    assert!(rx.try_iter().any(|r| r == json!({"type": "canvasHover", "on": true})));
+    assert!(
+        rx.try_iter()
+            .any(|r| r == json!({"type": "canvasHover", "on": true}))
+    );
 
     for (view, delta, zoom) in [
         ("canvasWheel", 40., "125%"),
@@ -3145,7 +3239,10 @@ fn canvas_pane_camera_buttons_drag_and_host_gestures() {
     assert_eq!(canvas_pane_label(&reset, "Workspace origin"), initial);
     host.pointer_move(None);
     frame(&mut host);
-    assert!(rx.try_iter().any(|r| r == json!({"type": "canvasHover", "on": false})));
+    assert!(
+        rx.try_iter()
+            .any(|r| r == json!({"type": "canvasHover", "on": false}))
+    );
     host.push(json!({"view": "canvasWheel", "data": 40}).to_string());
     canvas_pane_label(&frame(&mut host), "100%");
 }
@@ -5806,7 +5903,10 @@ fn workspace_switcher_keeps_the_selection_centred_and_opens_the_picked_workspace
             .any(|top| *top > first[0] + 1. && *top < second[0] - 1.);
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(slid, "the selected row must travel through the wheel, not jump");
+    assert!(
+        slid,
+        "the selected row must travel through the wheel, not jump"
+    );
     let moved = frame(&mut host);
     let centred = new_text_tops(&closed, &moved, "beta");
     assert!(
@@ -5830,12 +5930,15 @@ fn workspace_switcher_draws_a_centered_canvas_first_card() {
     let (mut host, _rx) = two_workspace_host("");
     workspace_switcher_key(&mut host, "workspace.switcher");
     let opened = frame(&mut host);
-    assert!(opened.items.iter().any(|item| matches!(item,
-        Item::Backdrop { rect: [left, top, width, height], blur, .. }
-            if (*width - 520.).abs() < 1. && (*blur - 16.).abs() < 0.1
-                && (left + width / 2. - 320.).abs() < 1.
-                && (top + height / 2. - 400.).abs() < 1.
-    )), "expected a centered glass card behind the switcher");
+    assert!(
+        opened.items.iter().any(|item| matches!(item,
+            Item::Backdrop { rect: [left, top, width, height], blur, .. }
+                if (*width - 520.).abs() < 1. && (*blur - 16.).abs() < 0.1
+                    && (left + width / 2. - 320.).abs() < 1.
+                    && (top + height / 2. - 400.).abs() < 1.
+        )),
+        "expected a centered glass card behind the switcher"
+    );
 }
 
 #[test]
@@ -5846,9 +5949,12 @@ fn workspace_switcher_dims_and_blurs_the_entire_workspace() {
     assert!(opened.items.iter().any(|item| matches!(item,
         Item::Backdrop { rect, blur, .. } if *rect == [0., 0., 640., 800.] && (*blur - 24.).abs() < 0.1
     )));
-    assert!(opened.items.iter().any(|item| matches!(item,
-        Item::Fill { rect, top, .. } if *rect == [0., 0., 640., 800.] && *top == [0, 0, 0, 153]
-    )), "expected the Canvas First dim at its full theme alpha");
+    assert!(
+        opened.items.iter().any(|item| matches!(item,
+            Item::Fill { rect, top, .. } if *rect == [0., 0., 640., 800.] && *top == [0, 0, 0, 153]
+        )),
+        "expected the Canvas First dim at its full theme alpha"
+    );
 }
 
 fn workspace_switcher_glides(host: &mut Host) -> bool {
@@ -5865,7 +5971,8 @@ fn workspace_switcher_glides(host: &mut Host) -> bool {
                     layers.pop();
                 }
                 Item::Text { text, zoom, .. }
-                    if text == "Navigate" && *zoom > 1.01
+                    if text == "Navigate"
+                        && *zoom > 1.01
                         && layers.iter().any(|opacity| *opacity > 0. && *opacity < 1.) =>
                 {
                     return true;
@@ -5885,7 +5992,10 @@ fn workspace_switcher_glides(host: &mut Host) -> bool {
 fn workspace_switcher_opens_with_a_fade_and_overscale() {
     let (mut host, _rx) = two_workspace_host("");
     workspace_switcher_key(&mut host, "workspace.switcher");
-    assert!(workspace_switcher_glides(&mut host), "entering card must fade and settle from above unit scale");
+    assert!(
+        workspace_switcher_glides(&mut host),
+        "entering card must fade and settle from above unit scale"
+    );
     assert!(text_top(&frame(&mut host), "Navigate").is_some());
 }
 
@@ -5895,7 +6005,10 @@ fn workspace_switcher_closes_with_a_fade_and_overscale() {
     workspace_switcher_key(&mut host, "workspace.switcher");
     frame(&mut host);
     workspace_switcher_key(&mut host, "escape");
-    assert!(workspace_switcher_glides(&mut host), "departing card must fade while scaling above unit scale");
+    assert!(
+        workspace_switcher_glides(&mut host),
+        "departing card must fade while scaling above unit scale"
+    );
     assert!(!host.focused());
     assert!(text_top(&frame(&mut host), "Navigate").is_none());
 }
@@ -6130,7 +6243,11 @@ fn overlay_scales_with_fade(host: &mut Host, label: &str, expect_overscale: bool
                 Item::Text { text, zoom, .. }
                     if text == label
                         && layers.iter().any(|o| *o > 0. && *o < 1.)
-                        && if expect_overscale { *zoom > 1.01 } else { *zoom < 0.99 } =>
+                        && if expect_overscale {
+                            *zoom > 1.01
+                        } else {
+                            *zoom < 0.99
+                        } =>
                 {
                     return true;
                 }
@@ -6184,15 +6301,22 @@ fn canvas_first_launcher_palette_uses_scrim_and_overscale_motion() {
         })
         .collect();
     assert!(
-        backdrops.iter().any(|(r, b)| *r == [0., 0., 640., 800.] && (*b - 24.).abs() < 0.1),
+        backdrops
+            .iter()
+            .any(|(r, b)| *r == [0., 0., 640., 800.] && (*b - 24.).abs() < 0.1),
         "expected full-viewport 24px scrim backdrop, got {backdrops:?}"
     );
     assert!(
-        backdrops.iter().any(|(r, b)| r[2] > 200. && r[2] < 640. && (*b - 16.).abs() < 0.1),
+        backdrops
+            .iter()
+            .any(|(r, b)| r[2] > 200. && r[2] < 640. && (*b - 16.).abs() < 0.1),
         "expected floating glass card backdrop, got {backdrops:?}"
     );
     assert!(host.focused(), "launcher input must keep autofocus");
-    assert!(rx.try_iter().any(|r| r == json!({"type": "paletteKeys", "on": true})));
+    assert!(
+        rx.try_iter()
+            .any(|r| r == json!({"type": "paletteKeys", "on": true}))
+    );
 
     host.push(json!({"view": "modalKey", "data": "escape"}).to_string());
     assert!(
@@ -6201,7 +6325,10 @@ fn canvas_first_launcher_palette_uses_scrim_and_overscale_motion() {
     );
     assert!(text_top(&frame(&mut host), "Navigate").is_none());
     assert!(!host.focused());
-    assert!(rx.try_iter().any(|r| r == json!({"type": "paletteKeys", "on": false})));
+    assert!(
+        rx.try_iter()
+            .any(|r| r == json!({"type": "paletteKeys", "on": false}))
+    );
 }
 
 #[test]
@@ -6247,14 +6374,21 @@ fn canvas_first_image_viewer_uses_scrim_and_overscale_motion() {
         })
         .collect();
     assert!(
-        backdrops.iter().any(|(r, b)| *r == [0., 0., 640., 800.] && (*b - 24.).abs() < 0.1),
+        backdrops
+            .iter()
+            .any(|(r, b)| *r == [0., 0., 640., 800.] && (*b - 24.).abs() < 0.1),
         "expected full-viewport 24px scrim backdrop, got {backdrops:?}"
     );
     assert!(
-        backdrops.iter().any(|(r, b)| (r[2] - 420.).abs() < 1. && (*b - 16.).abs() < 0.1),
+        backdrops
+            .iter()
+            .any(|(r, b)| (r[2] - 420.).abs() < 1. && (*b - 16.).abs() < 0.1),
         "expected floating glass toolbar backdrop, got {backdrops:?}"
     );
-    assert!(rx.try_iter().any(|r| r == json!({"type": "modalKeys", "on": true})));
+    assert!(
+        rx.try_iter()
+            .any(|r| r == json!({"type": "modalKeys", "on": true}))
+    );
 
     // Backdrop click dismisses with Canvas First exit motion.
     updater_modal_click(&mut host, [8., 8.]);
@@ -6263,7 +6397,10 @@ fn canvas_first_image_viewer_uses_scrim_and_overscale_motion() {
         "image viewer toolbar must exit with fade and overscale"
     );
     assert!(text_top(&frame(&mut host), "100%").is_none());
-    assert!(rx.try_iter().any(|r| r == json!({"type": "modalKeys", "on": false})));
+    assert!(
+        rx.try_iter()
+            .any(|r| r == json!({"type": "modalKeys", "on": false}))
+    );
 }
 
 #[test]

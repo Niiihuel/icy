@@ -1,5 +1,4 @@
 /target/
-/design/reference/
 /node_modules/
 **/*.ppm
 **/*.tmp
@@ -8,3 +7,5 @@
 *.bak
 *.swp
 .DS_Store
+/odd/
+/design/

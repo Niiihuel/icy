@@ -272,7 +272,11 @@ rsvg-convert -w 256 -h 256 assets/icons/icy.svg |
 
 ### Imágenes en la terminal y visor (`app/terminal.tsx`, `app/imageviewer.tsx`)
 - Las imágenes Kitty se dibujan sobre la grilla en su caja `c×r` celdas (celda `0.6em × 1.4em` de Geist Mono, origen en el padding de filas), manteniendo proporción; hover `brightness 1.06`.
-- Click → visor modal (`position: fixed`, capa `2200`) con velo y barra flotante [Canvas First](design/canvas-modal-motion/01-canvas-first.html) (`Image n of m`, anterior/siguiente, zoom − / % / +, ajustar, cerrar) con tooltips y atajos; imagen centrada con sombra de modal, entrada/salida con fade y escala, y tamaño/posición con el resorte de layout; tira de miniaturas `44px` con la activa en `--ac-brand`.
+- Click → visor modal (`position: fixed`, capa `2200`) con velo y barra flotante [Canvas First](design/canvas-modal-motion/01-canvas-first.html) (`nombre · n / total`, anterior/siguiente, zoom − / % / +, `1:1`, ajustar, cerrar) con tooltips y atajos. Tokens en `imageViewerLayout` (`app/theme.ts`).
+- Carrusel: la imagen actual va centrada y sus vecinas asoman a los lados, atenuadas (opacidad `peekOpacity`, caja `peekWidth` 96px, separación `peekGap` 24px). Desde 720px de ancho; en ventanas angostas solo queda el margen `gutter` de 16px y se navega con flechas, miniaturas o deslizando. ←/→ y los gestos horizontales deslizan la tira con el resorte `niriMotion.window` (la velocidad se conserva al repetir). Tamaño y posición de cada imagen usan el resorte de layout; desplazamiento y zoom usan `niriMotion.wheel`.
+- Zoom: la rueda y la pinza anclan el punto bajo el puntero (`modalZoom`, factor exponencial de 240px por e-fold, para que entrada y salida sean simétricas); `+`, `−` y los botones zoomean desde el centro. Doble clic alterna ajustar ↔ 2× en el punto pulsado. Pulsar el porcentaje o `0` vuelve a ajustar; `1:1` fija 100%. Arrastrar desplaza solo con zoom y mantiene al menos `minVisible` (16px × 4 = 64px) de imagen en pantalla.
+- Teclado sin cambios: `Esc` cierra, `←`/`→` cambian de imagen (o desplazan con zoom), `↑`/`↓` desplazan con zoom, `+`/`−` zoom, `0` ajustar, `Home`/`End` primera/última.
+- Miniaturas `44px` con la activa en `--ac-brand`, bajo la tira.
 - Mientras está abierto, el host desvía teclado, rueda y pinch del touchpad al visor (`MODAL_CAPTURE`): `←/→` paso (o paneo con zoom), `↑/↓` paneo, `+ − 0`, `Home/End`, `Esc`.
 
 ### Rutas de imagen en la salida de cualquier CLI

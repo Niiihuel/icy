@@ -6382,7 +6382,7 @@ fn canvas_first_image_viewer_uses_scrim_and_overscale_motion() {
     assert!(
         backdrops
             .iter()
-            .any(|(r, b)| (r[2] - 420.).abs() < 1. && (*b - 16.).abs() < 0.1),
+            .any(|(r, b)| (r[2] - 480.).abs() < 1. && (*b - 16.).abs() < 0.1),
         "expected floating glass toolbar backdrop, got {backdrops:?}"
     );
     assert!(
@@ -6401,6 +6401,56 @@ fn canvas_first_image_viewer_uses_scrim_and_overscale_motion() {
         rx.try_iter()
             .any(|r| r == json!({"type": "modalKeys", "on": false}))
     );
+}
+
+#[test]
+fn image_viewer_side_step_moves_strip_to_neighbour() {
+    let (tx, rx) = mpsc::channel::<Value>();
+    let mut host = Host::with_request_handler(
+        format!(
+            r#"{APP}
+            viewportSize.value = [640, 800];
+            const appHandler = hostHandler;
+            onHost(message => {{
+                if (message.view === "testOpenImages") {{
+                    openImageViewer([
+                        {{ key: "", path: "a.png" }},
+                        {{ key: "", path: "b.png" }},
+                        {{ key: "", path: "c.png" }},
+                    ], 0);
+                }} else if (message.view === "testStepRight") {{
+                    stepImage(1);
+                    requestHost({{ type: "probe", index: imageViewer.value.index, x: viewerStripX() }});
+                }} else appHandler?.(message);
+            }});
+            mount(() => Box({{ children: [ImageViewerModal()] }}));
+            "#
+        ),
+        "{}".into(),
+        TextEngine::default(),
+        move |raw| {
+            tx.send(serde_json::from_str(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        },
+    )
+    .unwrap();
+    install_fonts(&mut host);
+    frame(&mut host);
+    let _ = rx.try_iter().count();
+
+    host.push(json!({"view": "testOpenImages"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testStepRight"}).to_string());
+    frame(&mut host);
+    let probe = rx
+        .try_iter()
+        .find(|r| r["type"] == "probe")
+        .expect("step must report the strip target");
+    assert_eq!(probe["index"], json!(1));
+    // 640px window: 16px gutter, so the current box is 608px and neighbours sit 376px apart
+    // (304 + 24 gap + 48 half peek). The strip moves one pitch left to centre the second image.
+    let x = probe["x"].as_f64().unwrap();
+    assert!((x + 376.).abs() < 0.5, "strip x should be -376, got {x}");
 }
 
 #[test]

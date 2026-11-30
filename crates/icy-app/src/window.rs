@@ -519,7 +519,7 @@ struct AppWindow {
     modifiers: ModifiersState,
     clicks: Clicks,
     clipboard: Clipboard,
-    /// Wheel / pinch accumulator for modal zoom steps.
+    /// Horizontal swipe accumulator for image viewer steps.
     modal_scroll: f32,
     /// Overview wheel accumulator, [horizontal, vertical], for workspace / column steps.
     overview_scroll: [f32; 2],
@@ -1033,6 +1033,24 @@ impl AppWindow {
         if changed {
             self.request_redraw();
         }
+    }
+
+    /// Image viewer zoom from a wheel distance (positive = in), anchored at the pointer. `at` is
+    /// null when the pointer is unknown, and the viewer then zooms about its centre.
+    fn modal_zoom(&mut self, dy: f32) {
+        if !dy.is_finite() || dy == 0.0 {
+            return;
+        }
+        let at = match self.pointer {
+            Some([x, y]) => format!("[{x},{y}]"),
+            None => "null".into(),
+        };
+        // One line-wheel notch (40px) zooms about 1.18x; the scale is exponential so in and out mirror.
+        let factor = (dy as f64 / 240.0).exp();
+        self.host.push(format!(
+            r#"{{"view":"modalZoom","data":{{"factor":{factor},"at":{at}}}}}"#
+        ));
+        self.request_redraw();
     }
 
     /// niri overview: the wheel steps the selection one workspace up / down, a horizontal wheel
@@ -1752,33 +1770,28 @@ impl ApplicationHandler for AppWindow {
             WindowEvent::CursorMoved { position, .. } => self.cursor(Some(position)),
             WindowEvent::CursorLeft { .. } => self.cursor(None),
             WindowEvent::MouseWheel { delta, .. } if modal_capture() => {
-                // Line wheels zoom one step per notch; touchpads accumulate ~40px per step.
-                let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * 40.0,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 40.0, y * 40.0),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
                 };
-                self.modal_scroll += dy;
-                while self.modal_scroll.abs() >= 40.0 {
-                    let up = self.modal_scroll > 0.0;
-                    self.modal_scroll -= 40.0_f32.copysign(self.modal_scroll);
-                    (self.hooks.on_shortcut)(WindowShortcut::Modal(if up {
-                        "zoomIn"
-                    } else {
-                        "zoomOut"
-                    }));
+                if x.abs() > y.abs() {
+                    // A horizontal swipe steps to the neighbour like ←/→, 40px per step.
+                    self.modal_scroll += x;
+                    while self.modal_scroll.abs() >= 40.0 {
+                        let back = self.modal_scroll > 0.0;
+                        self.modal_scroll -= 40.0_f32.copysign(self.modal_scroll);
+                        (self.hooks.on_shortcut)(WindowShortcut::Modal(if back {
+                            "left"
+                        } else {
+                            "right"
+                        }));
+                    }
+                } else {
+                    self.modal_zoom(y);
                 }
             }
             WindowEvent::PinchGesture { delta, .. } if modal_capture() => {
-                self.modal_scroll += delta as f32 * 400.0;
-                while self.modal_scroll.abs() >= 40.0 {
-                    let grow = self.modal_scroll > 0.0;
-                    self.modal_scroll -= 40.0_f32.copysign(self.modal_scroll);
-                    (self.hooks.on_shortcut)(WindowShortcut::Modal(if grow {
-                        "zoomIn"
-                    } else {
-                        "zoomOut"
-                    }));
-                }
+                self.modal_zoom(delta as f32 * 400.0);
             }
             WindowEvent::PinchGesture { delta, .. }
                 if canvas_gesture_capture() && delta.is_finite() && delta != 0. =>

@@ -1222,6 +1222,37 @@ function canvasFirstScrimPaint(): Paint {
   };
 }
 
+// Image viewer (`app/imageviewer.tsx`): the current image is centred and its neighbours peek from the
+// sides; the strip slides on the window spring. Zoom is absolute (1 = 1:1 pixels) and anchored at the pointer.
+const imageViewerLayout = {
+  toolbarTop: spacing.unit * 5,
+  toolbarWidth: spacing.unit * 120,
+  toolbarHeight: spacing.toolbar,
+  stageTop: spacing.unit * 5 + spacing.toolbar + spacing.unit * 6,
+  stageBottom: spacing.unit * 6 + spacing.unit * 11 + spacing.unit * 4,
+  gutter: spacing.unit * 4,
+  peekWidth: spacing.unit * 24,
+  peekHeightRatio: 0.72,
+  peekGap: spacing.unit * 6,
+  // Narrower windows drop the peek columns and keep only the gutter.
+  peekMinViewport: spacing.unit * 180,
+  peekOpacity: 0.42,
+  thumbSize: spacing.unit * 11,
+  thumbGap: spacing.unit * 2,
+  thumbBottom: spacing.unit * 6,
+  readoutWidth: spacing.unit * 14,
+  dividerHeight: spacing.unit * 4.5,
+  // Image edge kept on screen while panning.
+  minVisible: spacing.unit * 16,
+  zoomFactor: 1.25,
+  maxScale: 8,
+  minScaleRatio: 0.25,
+  doubleClickScale: 2,
+  doubleClickMs: 350,
+  clickSlop: spacing.unit,
+  panStep: spacing.unit * 20,
+};
+
 // Menu & popover entrance and exit:
 // fade-in-0 zoom-in-95 slide-in-from-<side>-2 (8px), 200ms --ease-smooth;
 // fade-out-0 zoom-out-96 on dismissal.

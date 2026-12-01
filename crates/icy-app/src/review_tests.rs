@@ -2947,6 +2947,214 @@ fn canvas_gesture_has_label(frame: &Frame, label: &str) -> bool {
         .any(|item| matches!(item, Item::Text { text, .. } if text == label))
 }
 
+/// Like `canvas_gesture_host`, but every request that is not canvas storage is also recorded.
+fn canvas_file_host(root: &Path, board: &Value) -> (Host, mpsc::Receiver<Value>) {
+    assert_eq!(
+        canvas_host_replies(
+            root,
+            &[json!({"type": "canvasSave", "workspace": "project", "board": board})]
+        ),
+        [json!({"ok": "ok"})]
+    );
+    let manager = canvas_test_manager(root);
+    let (events, _rx) = mpsc::channel();
+    let (recorded, requests) = mpsc::channel();
+    let script = format!(
+        r#"{APP}
+        mount(() => Box({{ style: {{grow: 1}}, children: [Box({{
+            style: {{position: 'absolute', left: 0, top: 0, width: 440, height: 640}},
+            paint: {{x: 170, y: 95}},
+            children: TileBody({{id: 2, spec: {{kind: 'canvas', cwd: 'project'}}, paintOffset: () => [170, 95]}}),
+        }}), SearchPalette()] }}));
+    "#
+    );
+    let mut host =
+        Host::with_request_handler(script, "{}".into(), TextEngine::default(), move |raw| {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            let kind = request["type"].as_str().unwrap_or("").to_string();
+            recorded.send(request).unwrap();
+            match kind.as_str() {
+                "canvasLoad" | "canvasSave" => handle_request(&raw, &manager, &events),
+                _ => Ok("ok".into()),
+            }
+        })
+        .unwrap();
+    install_fonts(&mut host);
+    install_images_on_host(&mut host, 1.);
+    host.push(json!({"view": "viewport", "data": [640, 800]}).to_string());
+    frame(&mut host);
+    (host, requests)
+}
+
+fn canvas_saved_board(root: &Path) -> Value {
+    let replies = canvas_host_replies(
+        root,
+        &[json!({"type": "canvasLoad", "workspace": "project"})],
+    );
+    serde_json::from_str(replies[0]["ok"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn canvas_file_nodes_open_their_file_and_images_open_the_viewer() {
+    let root = tempfile::tempdir().unwrap();
+    let board = json!({"notes": [
+        {"id": 0, "x": 32.0, "y": 304.0, "text": "a note"},
+        {"id": 1, "x": 32.0, "y": 144.0, "text": "", "file": "src/main.rs"},
+        {"id": 2, "x": 240.0, "y": 144.0, "text": "", "file": "shots/a.png"}
+    ], "links": [], "next_id": 3});
+    let (mut host, requests) = canvas_file_host(root.path(), &board);
+    let origin = canvas_gesture_origin(&mut host);
+    // Image cards ask for their thumbnail when they mount, so the log is kept across steps.
+    let mut sent: Vec<Value> = requests.try_iter().collect();
+
+    updater_modal_click(&mut host, canvas_gesture_point(origin, 92., 174.));
+    frame(&mut host);
+    sent.extend(requests.try_iter());
+    assert!(
+        sent.iter()
+            .any(|r| r["type"] == "open" && r["path"] == "src/main.rs" && r["cwd"] == "project"),
+        "a file node must open its file in the workspace: {sent:?}"
+    );
+
+    updater_modal_click(&mut host, canvas_gesture_point(origin, 312., 174.));
+    frame(&mut host);
+    sent.extend(requests.try_iter());
+    assert!(
+        sent.iter()
+            .any(|r| r["type"] == "modalKeys" && r["on"] == true),
+        "an image node must open the viewer: {sent:?}"
+    );
+    assert!(
+        sent.iter().any(|r| r["type"] == "previewImage"
+            && r["path"] == "project/shots/a.png"
+            && r["cwd"] == "project"),
+        "image paths are absolute and resolve against the workspace: {sent:?}"
+    );
+    let drawn = frame(&mut host);
+    canvas_pane_label(&drawn, "main.rs");
+    canvas_pane_label(&drawn, "src");
+    canvas_pane_label(&drawn, "a.png");
+    assert_eq!(
+        canvas_saved_board(root.path()),
+        board,
+        "clicking changes nothing"
+    );
+}
+
+#[test]
+fn canvas_add_file_places_the_picked_workspace_file() {
+    let root = tempfile::tempdir().unwrap();
+    let empty = json!({"notes": [], "links": [], "next_id": 0});
+    let (mut host, requests) = canvas_file_host(root.path(), &empty);
+
+    canvas_click_glyph(&mut host, "glyph:file");
+    let opened: Vec<Value> = requests.try_iter().collect();
+    assert!(
+        opened
+            .iter()
+            .any(|r| r["type"] == "paletteKeys" && r["on"] == true),
+        "Add file must open the palette: {opened:?}"
+    );
+    frame(&mut host);
+    assert!(host.focused(), "the file search field takes focus");
+    host.edit(&[jsnir::editor::EditorEvent::Insert("main".into())]);
+    frame(&mut host);
+    let typed: Vec<Value> = requests.try_iter().collect();
+    assert!(
+        typed
+            .iter()
+            .any(|r| r["type"] == "searchFiles" && r["query"] == "main"),
+        "typing searches the workspace: {typed:?}"
+    );
+    host.push(
+        json!({"view": "fileSearch", "data": {
+            "cwd": "project", "query": "main", "items": ["src/main.rs", "src/lib.rs"]
+        }})
+        .to_string(),
+    );
+    frame(&mut host);
+    host.push(json!({"view": "modalKey", "data": "enter"}).to_string());
+    frame(&mut host);
+
+    let saved = canvas_saved_board(root.path());
+    let notes = saved["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "one pick adds one card: {saved}");
+    assert_eq!(notes[0]["file"], "src/main.rs");
+    assert_eq!(notes[0]["text"], "");
+    assert_eq!(saved["next_id"], json!(1));
+}
+
+fn canvas_sessions_view(running: bool) -> Value {
+    json!({"activeId": 5, "archivedCount": 0, "items": [
+        {"id": 5, "title": "Claude", "cli": "claude", "cwd": "project", "alive": running}
+    ]})
+}
+
+#[test]
+fn canvas_session_nodes_focus_a_running_session_and_launch_a_missing_one() {
+    let root = tempfile::tempdir().unwrap();
+    let board = json!({"notes": [
+        {"id": 0, "x": 32.0, "y": 144.0, "text": "", "session": {"cli": "claude", "cwd": "project"}},
+        {"id": 1, "x": 240.0, "y": 144.0, "text": "", "session": {"cli": "codex", "cwd": "project"}}
+    ], "links": [], "next_id": 2});
+    let (mut host, requests) = canvas_file_host(root.path(), &board);
+    host.push(json!({"view": "sessions", "data": canvas_sessions_view(true)}).to_string());
+    let origin = canvas_gesture_origin(&mut host);
+    let mut sent: Vec<Value> = requests.try_iter().collect();
+
+    let drawn = frame(&mut host);
+    canvas_pane_label(&drawn, "Claude");
+    canvas_pane_label(&drawn, "Running");
+    canvas_pane_label(&drawn, "project");
+    canvas_pane_label(&drawn, "Stopped");
+
+    updater_modal_click(&mut host, canvas_gesture_point(origin, 92., 174.));
+    frame(&mut host);
+    sent.extend(requests.try_iter());
+    assert!(
+        sent.iter()
+            .any(|r| r["type"] == "selectSession" && r["id"] == 5),
+        "a running session node focuses its session: {sent:?}"
+    );
+
+    updater_modal_click(&mut host, canvas_gesture_point(origin, 312., 174.));
+    frame(&mut host);
+    sent.extend(requests.try_iter());
+    assert!(
+        sent.iter()
+            .any(|r| r["type"] == "paletteKeys" && r["on"] == true),
+        "a missing session opens the launcher in its folder: {sent:?}"
+    );
+    assert_eq!(
+        canvas_saved_board(root.path()),
+        board,
+        "clicking changes nothing"
+    );
+}
+
+#[test]
+fn canvas_add_session_stores_the_cli_and_folder_not_the_session_id() {
+    let root = tempfile::tempdir().unwrap();
+    let empty = json!({"notes": [], "links": [], "next_id": 0});
+    let (mut host, _requests) = canvas_file_host(root.path(), &empty);
+    host.push(json!({"view": "sessions", "data": canvas_sessions_view(true)}).to_string());
+    frame(&mut host);
+
+    canvas_click_glyph(&mut host, "glyph:file");
+    host.push(json!({"view": "modalKey", "data": "enter"}).to_string());
+    frame(&mut host);
+
+    let saved = canvas_saved_board(root.path());
+    let notes = saved["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "one pick adds one card: {saved}");
+    assert_eq!(
+        notes[0]["session"],
+        json!({"cli": "claude", "cwd": "project"})
+    );
+    assert!(notes[0].get("file").is_none());
+    canvas_pane_label(&frame(&mut host), "Running");
+}
+
 #[test]
 fn canvas_gesture_double_click_creates_and_opens_at_camera_coordinates() {
     let root = tempfile::tempdir().unwrap();
@@ -5217,7 +5425,13 @@ fn osc8_and_wrapped_terminal_links_resolve_on_every_row() {
     // Wrapped image path resolves on both row 0 and row 1.
     for (r, row) in rows[0..=1].iter().enumerate() {
         assert_eq!(row.links.len(), 1, "row {r}: {:?}", row.links);
-        assert_eq!(row.links[0].target, "deep/folder/name/preview_shot.png");
+        // Image links carry the resolved path, so the viewer sees one entry per file.
+        assert!(
+            std::path::Path::new(&row.links[0].target)
+                .ends_with("deep/folder/name/preview_shot.png"),
+            "row {r}: {}",
+            row.links[0].target
+        );
         assert!(row.links[0].resolved, "row {r} should resolve");
         assert!(row.links[0].image, "row {r} should be an image tag");
     }
@@ -6442,18 +6656,16 @@ fn canvas_first_image_viewer_uses_scrim_and_overscale_motion() {
         "expected full-viewport 24px scrim backdrop, got {backdrops:?}"
     );
     assert!(
-        backdrops
-            .iter()
-            .any(|(r, b)| (r[2] - 480.).abs() < 1. && (*b - 16.).abs() < 0.1),
-        "expected floating glass toolbar backdrop, got {backdrops:?}"
+        backdrops.iter().all(|(r, _)| r[2] > 640. - 1.),
+        "the top bar has no surface of its own, got {backdrops:?}"
     );
     assert!(
         rx.try_iter()
             .any(|r| r == json!({"type": "modalKeys", "on": true}))
     );
 
-    // Backdrop click dismisses with Canvas First exit motion.
-    updater_modal_click(&mut host, [8., 8.]);
+    // A press on the scrim, outside the bar, dismisses with Canvas First exit motion.
+    updater_modal_click(&mut host, [8., 400.]);
     assert!(
         overlay_scales_with_fade(&mut host, "100%", true),
         "image viewer toolbar must exit with fade and overscale"
@@ -6513,6 +6725,174 @@ fn image_viewer_side_step_moves_strip_to_neighbour() {
     // (304 + 24 gap + 48 half peek). The strip moves one pitch left to centre the second image.
     let x = probe["x"].as_f64().unwrap();
     assert!((x + 376.).abs() < 0.5, "strip x should be -376, got {x}");
+}
+
+fn viewer_host(script: String) -> (Host, mpsc::Receiver<Value>) {
+    let (tx, rx) = mpsc::channel::<Value>();
+    let mut host =
+        Host::with_request_handler(script, "{}".into(), TextEngine::default(), move |raw| {
+            tx.send(serde_json::from_str(&raw).unwrap()).unwrap();
+            Ok("ok".into())
+        })
+        .unwrap();
+    install_fonts(&mut host);
+    frame(&mut host);
+    let _ = rx.try_iter().count();
+    (host, rx)
+}
+
+#[test]
+fn image_viewer_arrows_step_while_zoomed() {
+    let (mut host, rx) = viewer_host(format!(
+        r#"{APP}
+        viewportSize.value = [640, 800];
+        const appHandler = hostHandler;
+        onHost(message => {{
+            if (message.view === "testOpenImages") {{
+                openImageViewer([{{ key: "", path: "a.png" }}, {{ key: "", path: "b.png" }}], 0);
+            }} else if (message.view === "testZoomIn") {{
+                zoomBy(2);
+            }} else if (message.view === "testProbe") {{
+                requestHost({{ type: "probe", index: imageViewer.value.index, scale: imageScale.value }});
+            }} else appHandler?.(message);
+        }});
+        mount(() => Box({{ children: [ImageViewerModal()] }}));
+        "#
+    ));
+    host.push(json!({"view": "testOpenImages"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testZoomIn"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "modalKey", "data": "right"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testProbe"}).to_string());
+    frame(&mut host);
+    let probe = rx
+        .try_iter()
+        .find(|r| r["type"] == "probe")
+        .expect("probe must report the viewer state");
+    assert_eq!(probe["index"], json!(1), "→ must step while zoomed");
+    assert!(
+        probe["scale"].is_null(),
+        "stepping fits the next image, got {}",
+        probe["scale"]
+    );
+}
+
+#[test]
+fn image_viewer_shows_unreadable_files_as_unavailable() {
+    let (mut host, _rx) = viewer_host(format!(
+        r#"{APP}
+        viewportSize.value = [640, 800];
+        const appHandler = hostHandler;
+        onHost(message => {{
+            if (message.view === "testOpenBroken") {{
+                fileImages.value = {{ ...fileImages.value, "broken.png": "error" }};
+                openImageViewer([{{ key: "", path: "broken.png" }}], 0);
+            }} else appHandler?.(message);
+        }});
+        mount(() => Box({{ children: [ImageViewerModal()] }}));
+        "#
+    ));
+    host.push(json!({"view": "testOpenBroken"}).to_string());
+    let settled = frame(&mut host);
+    assert!(
+        text_top(&settled, "Image unavailable").is_some(),
+        "an unreadable file must not show the loading state"
+    );
+    assert!(text_top(&settled, "Loading image…").is_none());
+}
+
+#[test]
+fn image_viewer_drag_steps_past_threshold_and_springs_back() {
+    let (mut host, rx) = viewer_host(format!(
+        r#"{APP}
+        viewportSize.value = [640, 800];
+        const appHandler = hostHandler;
+        onHost(message => {{
+            if (message.view === "testOpenImages") {{
+                openImageViewer([
+                    {{ key: "", path: "a.png" }},
+                    {{ key: "", path: "b.png" }},
+                    {{ key: "", path: "c.png" }},
+                ], 0);
+            }} else if (message.view === "testSwipeLong") {{
+                followDrag(-400);
+                releaseDrag();
+            }} else if (message.view === "testSwipeShort") {{
+                followDrag(-40);
+                releaseDrag();
+            }} else if (message.view === "testProbe") {{
+                requestHost({{ type: "probe", index: imageViewer.value.index, offset: dragOffset.value }});
+            }} else appHandler?.(message);
+        }});
+        mount(() => Box({{ children: [ImageViewerModal()] }}));
+        "#
+    ));
+    host.push(json!({"view": "testOpenImages"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testSwipeLong"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testProbe"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testSwipeShort"}).to_string());
+    frame(&mut host);
+    host.push(json!({"view": "testProbe"}).to_string());
+    frame(&mut host);
+
+    let probes: Vec<Value> = rx.try_iter().filter(|r| r["type"] == "probe").collect();
+    assert_eq!(probes.len(), 2, "expected one probe per check");
+    assert_eq!(probes[0]["index"], json!(1), "a long drag must step");
+    assert_eq!(probes[1]["index"], json!(1), "a short drag must not step");
+    for probe in &probes {
+        assert_eq!(
+            probe["offset"].as_f64(),
+            Some(0.),
+            "the strip must settle at rest"
+        );
+    }
+}
+
+#[test]
+fn viewer_lists_each_screen_image_once_in_reading_order() {
+    let (mut host, rx) = viewer_host(format!(
+        r#"{APP}
+        const appHandler = hostHandler;
+        onHost(message => {{
+            if (message.view === "testScreen") {{
+                const screen = {{
+                    cols: 80,
+                    rowsCount: 24,
+                    rows: [
+                        {{ idx: 5, links: [{{ image: true, target: "/tmp/a.png" }}] }},
+                        {{ idx: 2, links: [{{ image: false, target: "src/main.rs" }}] }},
+                        {{ idx: 9, links: [
+                            {{ image: true, target: "/tmp/a.png" }},
+                            {{ image: true, target: "/tmp/b.png" }},
+                        ] }},
+                    ],
+                    images: [
+                        {{ key: "timg:1-7", row: 7, col: 0, cols: 4, rows: 2, width: 10, height: 10 }},
+                        {{ key: "timg:1-7", row: 12, col: 0, cols: 4, rows: 2, width: 10, height: 10 }},
+                    ],
+                }};
+                requestHost({{ type: "probe", ids: screenViewerImages(screen).map((image) => image.path ?? image.key) }});
+            }} else appHandler?.(message);
+        }});
+        mount(() => Box({{ children: [ImageViewerModal()] }}));
+        "#
+    ));
+    host.push(json!({"view": "testScreen"}).to_string());
+    frame(&mut host);
+    let probe = rx
+        .try_iter()
+        .find(|r| r["type"] == "probe")
+        .expect("probe must report the screen's images");
+    assert_eq!(
+        probe["ids"],
+        json!(["/tmp/a.png", "timg:1-7", "/tmp/b.png"]),
+        "each image once, in reading order"
+    );
 }
 
 #[test]

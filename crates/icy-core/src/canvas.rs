@@ -39,6 +39,23 @@ impl<'de> Deserialize<'de> for CanvasBoard {
             if note.id >= next_id || !ids.insert(note.id) {
                 return Err(serde::de::Error::custom("invalid canvas note ID"));
             }
+            if note
+                .file
+                .as_deref()
+                .is_some_and(|path| path.trim().is_empty())
+            {
+                return Err(serde::de::Error::custom("invalid canvas file node"));
+            }
+            if let Some(session) = &note.session
+                && (session.cli.trim().is_empty() || session.cwd.trim().is_empty())
+            {
+                return Err(serde::de::Error::custom("invalid canvas session node"));
+            }
+            if note.file.is_some() && note.session.is_some() {
+                return Err(serde::de::Error::custom(
+                    "canvas node is both a file and a session",
+                ));
+            }
         }
         let mut pairs = HashSet::with_capacity(links.len());
         for link in &links {
@@ -58,12 +75,27 @@ impl<'de> Deserialize<'de> for CanvasBoard {
     }
 }
 
+/// A card on the board: a text note, a file node when `file` is set, or a session node when
+/// `session` is set. A file node's path is relative to the workspace when the file is inside it,
+/// so the board survives moving the folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CanvasNote {
     pub id: u64,
     pub x: f32,
     pub y: f32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<CanvasSessionRef>,
+}
+
+/// The identity of a session that outlives the process: sessions get new ids on every launch, but
+/// the CLI and its folder are what a user recognises and can start again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasSessionRef {
+    pub cli: String,
+    pub cwd: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +117,8 @@ pub enum CanvasError {
     DuplicateLink,
     InvalidPosition,
     IdExhausted,
+    EmptyFilePath,
+    EmptySessionRef,
 }
 
 impl fmt::Display for CanvasError {
@@ -95,6 +129,8 @@ impl fmt::Display for CanvasError {
             Self::DuplicateLink => f.write_str("canvas notes are already linked"),
             Self::InvalidPosition => f.write_str("canvas note coordinates must be finite"),
             Self::IdExhausted => f.write_str("canvas note IDs are exhausted"),
+            Self::EmptyFilePath => f.write_str("canvas file nodes need a path"),
+            Self::EmptySessionRef => f.write_str("canvas session nodes need a CLI and a folder"),
         }
     }
 }
@@ -119,10 +155,49 @@ impl CanvasBoard {
     }
 
     pub fn add_note(&mut self, x: f32, y: f32, text: String) -> Result<u64, CanvasError> {
+        self.push_note(x, y, text, None, None)
+    }
+
+    /// Adds a card that opens `path` (relative to the workspace, or absolute).
+    pub fn add_file(&mut self, x: f32, y: f32, path: String) -> Result<u64, CanvasError> {
+        if path.trim().is_empty() {
+            return Err(CanvasError::EmptyFilePath);
+        }
+        self.push_note(x, y, String::new(), Some(path), None)
+    }
+
+    /// Adds a card that stands for the session running `session.cli` in `session.cwd`.
+    pub fn add_session(
+        &mut self,
+        x: f32,
+        y: f32,
+        session: CanvasSessionRef,
+    ) -> Result<u64, CanvasError> {
+        if session.cli.trim().is_empty() || session.cwd.trim().is_empty() {
+            return Err(CanvasError::EmptySessionRef);
+        }
+        self.push_note(x, y, String::new(), None, Some(session))
+    }
+
+    fn push_note(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: String,
+        file: Option<String>,
+        session: Option<CanvasSessionRef>,
+    ) -> Result<u64, CanvasError> {
         check_position(x, y)?;
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or(CanvasError::IdExhausted)?;
-        self.notes.push(CanvasNote { id, x, y, text });
+        self.notes.push(CanvasNote {
+            id,
+            x,
+            y,
+            text,
+            file,
+            session,
+        });
         Ok(id)
     }
 
@@ -300,6 +375,80 @@ mod tests {
         let next = note(&mut restored, "new");
         assert_eq!(next, note(&mut board, "new"));
         assert_ne!(next, retired);
+    }
+
+    #[test]
+    fn file_nodes_keep_their_path_and_reject_empty_paths() {
+        let mut board = CanvasBoard::default();
+        let before = board.clone();
+        assert_eq!(
+            board.add_file(0.0, 0.0, "  ".into()),
+            Err(CanvasError::EmptyFilePath)
+        );
+        assert_eq!(board, before);
+
+        let file = board.add_file(1.0, 2.0, "src/main.rs".into()).unwrap();
+        let text = note(&mut board, "plain");
+        assert_eq!(board.notes()[0].file.as_deref(), Some("src/main.rs"));
+        assert_eq!(board.notes()[0].text, "");
+        assert_eq!(board.notes()[1].file, None);
+        assert_ne!(file, text);
+
+        let json = serde_json::to_value(&board).unwrap();
+        assert!(json["notes"][0]["file"] == "src/main.rs");
+        assert!(json["notes"][1].get("file").is_none());
+        let restored: CanvasBoard = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, board);
+    }
+
+    #[test]
+    fn session_nodes_store_cli_and_folder_and_reject_incomplete_refs() {
+        let mut board = CanvasBoard::default();
+        let before = board.clone();
+        let blank = CanvasSessionRef {
+            cli: " ".into(),
+            cwd: "/work".into(),
+        };
+        assert_eq!(
+            board.add_session(0.0, 0.0, blank),
+            Err(CanvasError::EmptySessionRef)
+        );
+        assert_eq!(board, before);
+
+        let claude = CanvasSessionRef {
+            cli: "claude".into(),
+            cwd: "/work/app".into(),
+        };
+        board.add_session(1.0, 2.0, claude.clone()).unwrap();
+        assert_eq!(board.notes()[0].session, Some(claude));
+        assert_eq!(board.notes()[0].file, None);
+
+        let json = serde_json::to_value(&board).unwrap();
+        assert_eq!(json["notes"][0]["session"]["cli"], "claude");
+        let restored: CanvasBoard = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, board);
+    }
+
+    #[test]
+    fn a_card_cannot_be_both_a_file_and_a_session() {
+        let both = r#"{"notes":[{"id":0,"x":1.0,"y":2.0,"text":"","file":"a.rs",
+            "session":{"cli":"claude","cwd":"/work"}}],"links":[],"next_id":1}"#;
+        assert!(serde_json::from_str::<CanvasBoard>(both).is_err());
+        let empty_cwd = r#"{"notes":[{"id":0,"x":1.0,"y":2.0,"text":"",
+            "session":{"cli":"claude","cwd":""}}],"links":[],"next_id":1}"#;
+        assert!(serde_json::from_str::<CanvasBoard>(empty_cwd).is_err());
+    }
+
+    #[test]
+    fn boards_saved_before_file_nodes_still_load() {
+        let legacy = r#"{"notes":[{"id":0,"x":1.0,"y":2.0,"text":"old"}],"links":[],"next_id":1}"#;
+        let board: CanvasBoard = serde_json::from_str(legacy).unwrap();
+        assert_eq!(board.notes()[0].file, None);
+        assert_eq!(board.notes()[0].text, "old");
+
+        let blank =
+            r#"{"notes":[{"id":0,"x":1.0,"y":2.0,"text":"","file":"  "}],"links":[],"next_id":1}"#;
+        assert!(serde_json::from_str::<CanvasBoard>(blank).is_err());
     }
 
     #[test]

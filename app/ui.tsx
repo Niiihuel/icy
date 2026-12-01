@@ -2161,10 +2161,11 @@ interface FileImageEntry {
 
 const fileImages = signal<Record<string, FileImageEntry | "loading" | "error">>({});
 
-function requestImagePreview(path: string, sessionId: number): void {
+// Relative paths resolve against the session's folder or the workspace; absolute ones ignore the origin.
+function requestImagePreview(path: string, origin: { sessionId: number } | { cwd: string }): void {
   if (fileImages.value[path] !== undefined) return;
   fileImages.value = { ...fileImages.value, [path]: "loading" };
-  requestHost({ type: "previewImage", path, sessionId });
+  requestHost({ type: "previewImage", path, ...origin });
 }
 
 function fileImage(path: string): FileImageEntry | undefined {

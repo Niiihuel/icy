@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "icy-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "cef",
  "embed-resource",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "icy-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "alacritty_terminal",
  "bincode",

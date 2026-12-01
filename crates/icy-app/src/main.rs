@@ -1861,7 +1861,9 @@ fn terminal_rows_payload(
         let logical_links: Vec<LinkPayload> = detected
             .iter()
             .map(|r| {
-                let resolved = resolve_link_path(r, cwd).is_some();
+                let resolved_path = resolve_link_path(r, cwd);
+                let resolved = resolved_path.is_some();
+                let image = resolved && r.kind == RefKind::File && links::is_image_path(&r.target);
                 let edit = (r.kind == RefKind::Diff).then(|| {
                     links::edit_preview(
                         &logical_plain,
@@ -1885,15 +1887,21 @@ fn terminal_rows_payload(
                     },
                     |line| (Some(line), false),
                 );
+                // An image is named by its resolved path, so one file printed as `a.png` and as
+                // `/abs/a.png` is one image in the viewer.
+                let target = match resolved_path {
+                    Some(ResolvedTarget::File { path, .. }) if image => path.display().to_string(),
+                    _ => r.target.clone(),
+                };
                 LinkPayload {
                     kind: r.kind,
-                    target: r.target.clone(),
+                    target,
                     line,
                     col: r.col,
                     old_line,
                     edit,
                     resolved,
-                    image: resolved && r.kind == RefKind::File && links::is_image_path(&r.target),
+                    image,
                 }
             })
             .collect();
@@ -3470,11 +3478,16 @@ fn handle_request(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing path".to_string())?;
             let session_id = payload.get("sessionId").and_then(Value::as_u64);
+            let workspace_cwd = payload
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
             let session_cwd = {
                 let guard = manager.lock().unwrap();
                 session_id
                     .and_then(|id| guard.sessions.iter().find(|s| s.id == id))
                     .map(|s| s.cwd().to_path_buf())
+                    .or(workspace_cwd)
                     .unwrap_or_else(|| guard.workspace_dir().to_path_buf())
             };
             spawn_file_image(path.to_string(), session_cwd, tx.clone());

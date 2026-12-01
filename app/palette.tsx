@@ -1,10 +1,13 @@
 // Every launcher entry point shares this modal. A launch target may need a folder, not a second choice.
-type PaletteMode = "launcher" | "sessions" | "new-session" | "folder" | "workspaces";
+type PaletteMode = "launcher" | "sessions" | "new-session" | "folder" | "workspaces" | "canvas-add";
 type LauncherTarget = { kind: "project" } | { kind: "session"; label: string; cliId?: string };
+// What `canvas-add` hands back: a workspace file (relative to `cwd`) or a session's CLI and folder.
+type CanvasPick = { kind: "file"; path: string } | { kind: "session"; cli: string; cwd: string };
 interface PaletteRequest {
   mode: PaletteMode;
   cwd: string;
   target?: LauncherTarget;
+  onPick?: (pick: CanvasPick) => void;
 }
 
 type PaletteResult = {
@@ -87,6 +90,37 @@ function launcherAgents(q: string): PaletteResult[] {
     item.target?.kind === "session" ? item.target.cliId ?? "" : ""));
 }
 
+// Sessions a canvas card can stand for: one result per CLI and folder, the first that matches.
+function canvasSessionResults(q: string, choose: (pick: CanvasPick) => void): PaletteResult[] {
+  const seen = new Set<string>();
+  return sessionsState.value.items
+    .filter((s) => paletteMatches(q, cleanTitle(s.title), s.cli, s.cwd))
+    .filter((s) => {
+      const identity = `${s.cli}\n${s.cwd}`;
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    })
+    .map((s): PaletteResult => ({
+      key: `canvas-session:${s.cli}\n${s.cwd}`,
+      icon: "square-terminal",
+      image: "cli:" + s.cli,
+      label: s.cli === "terminal" ? basename(s.cwd) || "Terminal" : cleanTitle(s.title),
+      detail: s.cwd,
+      onSelect: () => choose({ kind: "session", cli: s.cli, cwd: s.cwd }),
+    }));
+}
+
+// The workspace file search for `q`, as palette results that call `choose` with the path.
+function workspaceFileResults(q: string, cwd: string, choose: (path: string) => void): PaletteResult[] {
+  const search = fileSearch.value;
+  if (search.cwd !== cwd || search.query !== q) return [];
+  return search.items.map((path) => ({
+    key: `file:${path}`, icon: "file", label: basename(path), detail: path,
+    onSelect: () => choose(path),
+  }));
+}
+
 function launcherGroups(q: string, cwd: string): PaletteGroup[] {
   const localUrl = screenState.value.rows.flatMap((row) => row.links)
     .find((link) => link.kind === "url" && isLocalUrl(link.target));
@@ -126,12 +160,7 @@ function launcherGroups(q: string, cwd: string): PaletteGroup[] {
   groups.push({ label: "New session", results: launcherAgents(q) });
   groups.push({ label: "Actions", results: actions.filter((action) => paletteMatches(q, action.label, action.detail ?? "")) });
   if (q) groups.push({ label: "Sessions", results: paletteSessions(q) });
-  if (q && fileSearch.value.cwd === cwd && fileSearch.value.query === q) {
-    groups.push({ label: "Files", results: fileSearch.value.items.map((path) => ({
-      key: `file:${path}`, icon: "file", label: basename(path), detail: path,
-      onSelect: () => openFile(path, undefined, cwd),
-    })) });
-  }
+  if (q) groups.push({ label: "Files", results: workspaceFileResults(q, cwd, (path) => openFile(path, undefined, cwd)) });
   groups.push({ label: "Files in output", results: artifacts });
   if (!q) groups.push({ label: "Sessions", results: paletteSessions("").filter((item) =>
     !groups.some((group) => group.label === "Recent sessions" && group.results.some((recent) => recent.key === item.key))) });
@@ -299,7 +328,7 @@ function launcherWidth(): number {
 
 function SearchPaletteBody(props: { request: PaletteRequest }): Element {
   const layout = launcherLayout;
-  const { mode, cwd, target } = props.request;
+  const { mode, cwd, target, onPick } = props.request;
   const folder = signal<LauncherTarget | undefined>(target);
   let folderKeys: ((action: string) => void) | undefined;
   const query = signal("");
@@ -310,7 +339,12 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
     if (folder.value) return;
     const q = query.value.trim();
     const groups: PaletteGroup[] = mode === "sessions" ? [{ label: "Sessions", results: paletteSessions(q) }]
-      : mode === "new-session" ? [{ label: "New session", results: launcherAgents(q) }] : launcherGroups(q, cwd);
+      : mode === "new-session" ? [{ label: "New session", results: launcherAgents(q) }]
+      : mode === "canvas-add" ? [
+        { label: "Sessions", results: canvasSessionResults(q, (pick) => onPick?.(pick)) },
+        { label: "Files", results: q ? workspaceFileResults(q, cwd, (path) => onPick?.({ kind: "file", path })) : [] },
+      ]
+      : launcherGroups(q, cwd);
     rows.value = groups.filter((group) => group.results.length > 0).flatMap(({ label, results }): PaletteRow[] => [
       { key: `heading:${label}`, selectable: false, heading: label },
       ...results.map((result): PaletteRow => ({ key: result.key, selectable: true, result })),
@@ -354,7 +388,8 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
   // The wheel steps the results; the folder browser scrolls natively, so it hands the wheel back.
   effect(() => { if (folder.value) requestHost({ type: "paletteWheel", on: false }); });
   const placeholder = mode === "sessions" ? "Search sessions"
-    : mode === "new-session" ? "Search agents or terminal" : "Search or enter a URL";
+    : mode === "new-session" ? "Search agents or terminal"
+    : mode === "canvas-add" ? "Search sessions or files to add" : "Search or enter a URL";
   // The wheel's height follows its results; an empty result set shows one line.
   const hintsHeight = floatingLayout.hintsHeight + spacing.unit * 2;
   const listHeight = () => rows.value.length === 0 ? floatingLayout.emptyHeight
@@ -371,7 +406,7 @@ function SearchPaletteBody(props: { request: PaletteRequest }): Element {
           onChange={(text) => {
             query.value = text;
             cursor.value = null;
-            if (mode === "launcher") searchWorkspaceFiles(text, cwd);
+            if (mode === "launcher" || mode === "canvas-add") searchWorkspaceFiles(text, cwd);
           }}
           onSubmit={() => pick()}
           paint={() => ({ color: palette().textPrimary })}

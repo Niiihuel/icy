@@ -481,7 +481,7 @@ function TerminalPane(props: {
             const image = imageLink();
             const code = codeLink();
             const url = urlLink();
-            if (image) requestImagePreview(image.target, props.sessionId());
+            if (image) requestImagePreview(image.target, { sessionId: props.sessionId() });
             else if (code) requestCodePreview(code, props.sessionId());
             else if (!url) return;
             afterView(codePreviewLayout.hoverDelay, () => {
@@ -501,7 +501,7 @@ function TerminalPane(props: {
               selectSession(id);
               return;
             }
-            if (link.image) openScreenImages(screen(), link.target, id);
+            if (link.image) openScreenImages(screen(), { key: "", width: 0, height: 0, path: link.target }, id);
             else openLink(link, id);
           };
           return (
@@ -600,7 +600,7 @@ function TerminalPane(props: {
             transitions: [smoothTransition("x", terminalCaretMotion.glide), smoothTransition("y", terminalCaretMotion.glide)],
           })} />}
       </Show>
-      <TerminalImages images={() => screen().images ?? []} />
+      <TerminalImages screen={screen} sessionId={props.sessionId} />
 
       {/* Reading the history: how far back, and the way back to the live output (typing works too). */}
       <Show when={() => scrolledBack() > 0} style={() => ({ position: "absolute", left: 0, top: Math.max(0, gridHeight.value - spacing.control) })}>
@@ -651,12 +651,12 @@ function TerminalSkeleton(): Element {
 // Kitty-graphics images over the cell grid. The grid origin is the rows' padding (14px + 2px row
 // inset, 10px top); a cell is 0.6em wide (Geist Mono advance) and 1.4em tall. Images keep their
 // aspect inside the c×r cell box the program asked for; clicking opens the image viewer.
-function TerminalImages(props: { images: () => TermImageView[] }): Element {
+function TerminalImages(props: { screen: () => ScreenView; sessionId: () => number }): Element {
   const cellW = terminalCellWidth;
   const cellH = terminalCellHeight;
   return (
     <For
-      each={props.images}
+      each={() => props.screen().images ?? []}
       key={(img) => `${img.key}@${img.row}:${img.col}`}
       style={{ position: "absolute", left: 0, top: 0 }}
     >
@@ -679,11 +679,7 @@ function TerminalImages(props: { images: () => TermImageView[] }): Element {
               height: box()[1],
             })}
             onPress={() => {
-              const all = props.images();
-              openImageViewer(
-                all.map((i) => ({ key: i.key, width: i.width, height: i.height })),
-                Math.max(0, all.findIndex((i) => i.key === img().key))
-              );
+              openScreenImages(props.screen(), { key: img().key, width: img().width, height: img().height }, props.sessionId());
             }}
             paint={() => ({
               radius: radii.sm,
@@ -700,17 +696,36 @@ function TerminalImages(props: { images: () => TermImageView[] }): Element {
   );
 }
 
-// Every resolved image path on this screen, so the viewer can step through them.
-function openScreenImages(screen: ScreenView, clicked: string, sessionId: number): void {
-  const paths: string[] = [];
-  for (const row of screen.rows) {
-    for (const link of row.links) if (link.image && !paths.includes(link.target)) paths.push(link.target);
+// Every image on screen, in reading order and each once: kitty graphics by their cell, printed image
+// paths by their row. Placements of one kitty image share its key; one path may print on several rows.
+function screenViewerImages(screen: ScreenView): ViewerImage[] {
+  const found: { row: number; col: number; image: ViewerImage }[] = [];
+  for (const img of screen.images ?? []) {
+    found.push({ row: img.row, col: img.col, image: { key: img.key, width: img.width, height: img.height } });
   }
-  for (const p of paths) requestImagePreview(p, sessionId);
-  openImageViewer(
-    paths.map((path) => ({ key: "", width: 0, height: 0, path })),
-    Math.max(0, paths.indexOf(clicked))
-  );
+  for (const row of screen.rows) {
+    for (const link of row.links) {
+      if (link.image) found.push({ row: row.idx, col: 0, image: { key: "", width: 0, height: 0, path: link.target } });
+    }
+  }
+  found.sort((a, b) => a.row - b.row || a.col - b.col);
+  const seen = new Set<string>();
+  const images: ViewerImage[] = [];
+  for (const { image } of found) {
+    const id = image.path ?? image.key;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    images.push(image);
+  }
+  return images;
+}
+
+// Opens the viewer on the screen's images, starting at the clicked one.
+function openScreenImages(screen: ScreenView, clicked: ViewerImage, sessionId: number): void {
+  const images = screenViewerImages(screen);
+  for (const image of images) if (image.path) requestImagePreview(image.path, { sessionId });
+  const index = images.findIndex((image) => (clicked.path ? image.path === clicked.path : image.key === clicked.key));
+  openImageViewer(images, Math.max(0, index));
 }
 
 // Hover preview for an image path: thumbnail (fit 280x180), file name and pixel size.

@@ -1189,12 +1189,17 @@ const canvasLayout = {
   barPadding: [0, spacing.unit, 0, spacing.unit] as [number, number, number, number],
   barGap: spacing.unit / 2,
   dividerHeight: spacing.unit * 4.5,
-  readoutWidth: spacing.unit * 14,
+  // Fits "100%" in mono caption. The bar must keep "Reset view" inside a half-width tile.
+  readoutWidth: spacing.unit * 8,
   gap: spacing.unit,
   noteWidth: spacing.unit * 36,
   noteHeight: spacing.unit * 16,
   notePadding: spacing.unit * 3,
   noteRadius: radii.lg,
+  // File nodes: the thumbnail or glyph above a name line and a folder line.
+  fileIcon: spacing.unit * 6,
+  fileGap: spacing.unit,
+  fileLabelHeight: spacing.unit * 10,
   // Selection and drop targets are the only 2px lines (DESIGN.md §5.1).
   selectedEdge: spacing.hairline * 4,
   handleSize: iconButtonLayout.sm.size,
@@ -1211,13 +1216,18 @@ const canvasFirstOverlay = {
   exitScale: 1.15,
 };
 
-function canvasFirstCardPaint(): Paint {
+// The entrance and exit motion alone, for content that has no surface of its own.
+function canvasFirstMotion(): Paint {
   return {
-    ...floatingSurface(true), opacity: 1, scale: 1,
+    opacity: 1, scale: 1,
     starting: { opacity: 0, scale: canvasFirstOverlay.enterScale },
     exiting: { opacity: 0, scale: canvasFirstOverlay.exitScale },
     transitions: [smoothTransition("opacity", motion.base), springTransition("scale", niriMotion.overlay)],
   };
+}
+
+function canvasFirstCardPaint(): Paint {
+  return { ...floatingSurface(true), ...canvasFirstMotion() };
 }
 
 function canvasFirstScrimPaint(): Paint {
@@ -1229,14 +1239,16 @@ function canvasFirstScrimPaint(): Paint {
   };
 }
 
-// Image viewer (`app/imageviewer.tsx`): the current image is centred and its neighbours peek from the
-// sides; the strip slides on the window spring. Zoom is absolute (1 = 1:1 pixels) and anchored at the pointer.
+// Image viewer (`app/imageviewer.tsx`), PhotoSwipe-style: a bar across the top with no surface of its
+// own, the current image centred with its neighbours peeking from the sides, arrows on the stage edges
+// and a thumbnail rail at the bottom. The strip slides on the window spring. Zoom is absolute
+// (1 = 1:1 pixels) and anchored at the pointer.
 const imageViewerLayout = {
-  toolbarTop: spacing.unit * 5,
-  toolbarWidth: spacing.unit * 120,
-  toolbarHeight: spacing.toolbar,
-  stageTop: spacing.unit * 5 + spacing.toolbar + spacing.unit * 6,
-  stageBottom: spacing.unit * 6 + spacing.unit * 11 + spacing.unit * 4,
+  barHeight: spacing.toolbar,
+  barPadding: [0, spacing.unit * 4, 0, spacing.unit * 4] as [number, number, number, number],
+  barGap: spacing.unit,
+  stageTop: spacing.toolbar + spacing.unit * 2,
+  stageBottom: spacing.unit * 4 + spacing.unit * 11 + spacing.unit * 2,
   gutter: spacing.unit * 4,
   peekWidth: spacing.unit * 24,
   peekHeightRatio: 0.72,
@@ -1244,9 +1256,14 @@ const imageViewerLayout = {
   // Narrower windows drop the peek columns and keep only the gutter.
   peekMinViewport: spacing.unit * 180,
   peekOpacity: 0.42,
+  arrowSize: spacing.unit * 10,
+  arrowInset: spacing.unit * 4,
+  arrowIcon: 18,
   thumbSize: spacing.unit * 11,
   thumbGap: spacing.unit * 2,
-  thumbBottom: spacing.unit * 6,
+  thumbBottom: spacing.unit * 4,
+  // Thumbnails kept mounted on each side of the current one.
+  thumbRadius: 8,
   readoutWidth: spacing.unit * 14,
   dividerHeight: spacing.unit * 4.5,
   // Image edge kept on screen while panning.
@@ -1258,6 +1275,10 @@ const imageViewerLayout = {
   doubleClickMs: 350,
   clickSlop: spacing.unit,
   panStep: spacing.unit * 20,
+  // A horizontal drag past this share of the stage steps to the neighbour; a shorter one springs back.
+  swipeRatio: 0.2,
+  // A drag past the first or last image moves the strip by this share of the pointer's distance.
+  edgeResistance: 0.3,
 };
 
 // Menu & popover entrance and exit:

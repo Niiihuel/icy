@@ -1,12 +1,29 @@
-type CanvasNote = { id: number; x: number; y: number; text: string };
+// A card is a text note, a file node when `file` is set (its path is relative to the workspace), or a
+// session node when `session` is set: the CLI and folder that identify a session across launches.
+type CanvasSessionRef = { cli: string; cwd: string };
+type CanvasNote = { id: number; x: number; y: number; text: string; file?: string; session?: CanvasSessionRef };
 type CanvasLink = { from: number; to: number };
 type CanvasBoard = { notes: CanvasNote[]; links: CanvasLink[]; next_id: number };
 type CanvasBoardActions = {
   addNote: (x: number, y: number, text: string) => number;
+  addFile: (x: number, y: number, file: string) => number;
+  addSession: (x: number, y: number, session: CanvasSessionRef) => number;
   moveNote: (id: number, x: number, y: number) => void;
   linkNotes: (from: number, to: number) => void;
   removeNote: (id: number) => void;
 };
+
+// Absolute paths key the viewer and preview caches, so a file never shares a key with a
+// terminal path that happens to be spelled the same way.
+function canvasFileAbsolute(file: string, cwd: string): string {
+  if (/^([\/\\]|[A-Za-z]:[\/\\])/.test(file)) return file;
+  return `${cwd.replace(/[\/\\]+$/, "")}/${file}`;
+}
+
+// Same extensions as `icy_core::links::is_image_path`: these open in the image viewer.
+function canvasIsImage(file: string): boolean {
+  return /\.(png|jpe?g|gif|webp|svg)$/i.test(file);
+}
 
 function canvasBoardActions(workspace: string) {
   const board = signal<CanvasBoard | undefined>(undefined);
@@ -27,13 +44,24 @@ function canvasBoardActions(workspace: string) {
   const requireNote = (state: CanvasBoard, id: number) => {
     if (!state.notes.some((note) => note.id === id)) throw new Error(`Unknown canvas note ${id}`);
   };
+  const insert = (note: Omit<CanvasNote, "id">) => {
+    const state = current();
+    const id = state.next_id;
+    if (!Number.isSafeInteger(id + 1)) throw new Error("Canvas note IDs are exhausted");
+    save({ ...state, notes: [...state.notes, { id, ...note }], next_id: id + 1 });
+    return id;
+  };
   const actions: CanvasBoardActions = {
     addNote(x, y, text) {
-      const state = current();
-      const id = state.next_id;
-      if (!Number.isSafeInteger(id + 1)) throw new Error("Canvas note IDs are exhausted");
-      save({ ...state, notes: [...state.notes, { id, x, y, text }], next_id: id + 1 });
-      return id;
+      return insert({ x, y, text });
+    },
+    addFile(x, y, file) {
+      if (!file.trim()) throw new Error("Canvas file nodes need a path");
+      return insert({ x, y, text: "", file });
+    },
+    addSession(x, y, session) {
+      if (!session.cli.trim() || !session.cwd.trim()) throw new Error("Canvas session nodes need a CLI and a folder");
+      return insert({ x, y, text: "", session });
     },
     moveNote(id, x, y) {
       const state = current();
@@ -143,6 +171,99 @@ function CanvasConnection(props: { from: () => CanvasPoint; to: () => CanvasPoin
         height: Math.max(Math.abs(height), thickness) };
     }} paint={() => ({ background: props.color() })} />)}
   </Box>;
+}
+
+// The body of a file node: the image's fitted thumbnail (or a file glyph), then the name and folder.
+// The card scales with the camera but its padding does not, so the thumbnail box is sized in pixels.
+function CanvasFileBody(props: { file: () => string; cwd: string; zoom: () => number }): Element {
+  const layout = canvasLayout;
+  const absolute = () => canvasFileAbsolute(props.file(), props.cwd);
+  const folder = () => {
+    const file = props.file();
+    const cut = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
+    return cut > 0 ? file.slice(0, cut) : "";
+  };
+  if (canvasIsImage(props.file())) requestImagePreview(absolute(), { cwd: props.cwd });
+  const well = (): [number, number] => [
+    Math.max(1, layout.noteWidth * props.zoom() - layout.notePadding * 2),
+    Math.max(1, layout.noteHeight * props.zoom() - layout.notePadding * 2 - layout.fileLabelHeight),
+  ];
+  const thumbSize = (): [number, number] => {
+    const entry = fileImage(absolute());
+    if (!entry) return [0, 0];
+    const [w, h] = well();
+    const scale = Math.min(1, w / Math.max(1, entry.width), h / Math.max(1, entry.height));
+    return [Math.max(1, Math.round(entry.width * scale)), Math.max(1, Math.round(entry.height * scale))];
+  };
+  return (
+    <Column style={{ grow: 1, minHeight: 0, gap: layout.fileGap }}>
+      <Box style={{ grow: 1, minHeight: 0, align: "center", justify: "center" }}>
+        <Show when={() => canvasIsImage(props.file()) && !!fileImage(absolute())}>
+          {() => (
+            <Box style={() => {
+              const [w, h] = thumbSize();
+              return { width: w, height: h, shrink: 0 };
+            }} paint={() => ({ radius: radii.md })}>
+              <Image source={() => fileImage(absolute())?.key ?? ""} style={{ grow: 1 }} />
+            </Box>
+          )}
+        </Show>
+        <Show when={() => !canvasIsImage(props.file())}>
+          {() => <Glyph name="file" size={layout.fileIcon} color={() => palette().textSecondary} />}
+        </Show>
+        <Show when={() => canvasIsImage(props.file()) && !fileImage(absolute())}>
+          {() => <Glyph name="image" size={layout.fileIcon} color={() => palette().textMuted} />}
+        </Show>
+      </Box>
+      <Text lines={1} font={{ family: fontFamilies.sans, size: typeScale.label }}
+        paint={() => ({ color: palette().textPrimary })}>{() => basename(props.file())}</Text>
+      <Text lines={1} font={{ family: fontFamilies.mono, size: typeScale.caption }}
+        paint={() => ({ color: palette().textMuted })}>{() => folder() || "Workspace root"}</Text>
+    </Column>
+  );
+}
+
+// The running session a card stands for: the first alive one with the same CLI and folder.
+function canvasLiveSession(ref: CanvasSessionRef) {
+  return sessionsState.value.items.find((s) => s.alive && s.cli === ref.cli && s.cwd === ref.cwd);
+}
+
+// The body of a session node: the CLI's icon (dimmed when no such session runs) with its state, then
+// the title and the folder. The state is one word so it fits beside the icon on a narrow card.
+function CanvasSessionBody(props: { session: () => CanvasSessionRef }): Element {
+  const layout = canvasLayout;
+  const live = () => canvasLiveSession(props.session());
+  const cliName = () => {
+    const { cli } = props.session();
+    return cli === "terminal" ? "Terminal" : configState.value.clis.find((item) => item.id === cli)?.name ?? cli;
+  };
+  const title = () => {
+    const ref = props.session();
+    if (ref.cli === "terminal") return basename(ref.cwd) || "Terminal";
+    const running = live();
+    return running ? cleanTitle(running.title) : cliName();
+  };
+  return (
+    <Column style={{ grow: 1, minHeight: 0, gap: layout.fileGap }}>
+      <Box style={{ grow: 1, minHeight: 0, align: "center", justify: "center" }}>
+        <Row style={{ align: "center", gap: layout.fileGap }}>
+          <Image source={() => "cli:" + props.session().cli}
+            style={{ width: layout.fileIcon, height: layout.fileIcon, shrink: 0 }}
+            paint={() => ({ opacity: live() ? 1 : controlState.disabledOpacity, transitions: [smoothTransition("opacity", motion.fast)] })} />
+          <Text font={{ family: fontFamilies.mono, size: typeScale.caption }}
+            paint={() => ({ color: live() ? palette().textSecondary : palette().textMuted })}>
+            {() => live() ? "Running" : "Stopped"}
+          </Text>
+        </Row>
+      </Box>
+      <Text lines={1} font={{ family: fontFamilies.sans, size: typeScale.label }}
+        paint={() => ({ color: palette().textPrimary })}>{title}</Text>
+      <Text lines={1} font={{ family: fontFamilies.mono, size: typeScale.caption }}
+        paint={() => ({ color: palette().textMuted })}>
+        {() => basename(props.session().cwd) || props.session().cwd}
+      </Text>
+    </Column>
+  );
 }
 
 function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoard?: (actions: CanvasBoardActions) => void }): Element {
@@ -273,7 +394,10 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
     noteStart = undefined;
     moving.value = undefined;
     if (moved) mutate(() => actions.moveNote(id, ...point));
-    else if (onBoardSurface(event) && doubleClick(event, id)) openEditor(id, note.text);
+    else if (!onBoardSurface(event)) return;
+    else if (note.session !== undefined) openSessionNode(note.session);
+    else if (note.file !== undefined) openFileNode(note);
+    else if (doubleClick(event, id)) openEditor(id, note.text);
   };
   const dragLink = (id: number, event: DragEvent) => {
     if (canvasGesturesBlocked()) return;
@@ -300,13 +424,61 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
     click = undefined;
     action();
   };
-  const addNoteAtCenter = toolbar(() => {
+  // Where a new card lands: the middle of the visible board.
+  const centerCard = (): CanvasPoint => {
     const zoom = camera.value.zoom;
     const [ox, oy] = origin();
-    const x = (jsnir.columns.width[paneId] / 2 - ox) / zoom - layout.noteWidth / 2;
-    const y = (jsnir.columns.height[paneId] / 2 - oy) / zoom - layout.noteHeight / 2;
+    return [
+      (jsnir.columns.width[paneId] / 2 - ox) / zoom - layout.noteWidth / 2,
+      (jsnir.columns.height[paneId] / 2 - oy) / zoom - layout.noteHeight / 2,
+    ];
+  };
+  const addNoteAtCenter = toolbar(() => {
+    const [x, y] = centerCard();
     mutate(() => openEditor(actions.addNote(x, y, ""), ""));
   });
+  // The palette offers the sessions and files to add; the new card is selected so it can be moved at once.
+  const addItemAtCenter = toolbar(() => {
+    const [x, y] = centerCard();
+    openPalette({
+      mode: "canvas-add",
+      cwd: props.cwd,
+      onPick: (pick) => mutate(() => {
+        selected.value = pick.kind === "file"
+          ? actions.addFile(x, y, pick.path)
+          : actions.addSession(x, y, { cli: pick.cli, cwd: pick.cwd });
+      }),
+    });
+  });
+  // A running session is focused. A session that is not running starts from its folder, through the launcher.
+  const openSessionNode = (session: CanvasSessionRef) => {
+    const running = canvasLiveSession(session);
+    if (running) {
+      focusTile(running.id);
+      return;
+    }
+    const label = session.cli === "terminal" ? "Terminal"
+      : configState.value.clis.find((item) => item.id === session.cli)?.name ?? session.cli;
+    openPalette({
+      mode: "folder",
+      cwd: session.cwd,
+      target: { kind: "session", label, cliId: session.cli === "terminal" ? undefined : session.cli },
+    });
+  };
+  // A file node opens its file; image nodes open the viewer over every image card, in board order.
+  const openFileNode = (note: CanvasNote) => {
+    const file = note.file;
+    if (file === undefined) return;
+    if (!canvasIsImage(file)) {
+      openFile(file, undefined, props.cwd);
+      return;
+    }
+    const paths = [...new Set(notes().flatMap((card) => card.file !== undefined && canvasIsImage(card.file)
+      ? [canvasFileAbsolute(card.file, props.cwd)] : []))];
+    for (const path of paths) requestImagePreview(path, { cwd: props.cwd });
+    openImageViewer(paths.map((path) => ({ key: "", width: 0, height: 0, path })),
+      Math.max(0, paths.indexOf(canvasFileAbsolute(file, props.cwd))));
+  };
   const linkColor = (from: number, to: number) => selected.value === from || selected.value === to
     ? accent().brand : withAlpha(palette().textMuted, layout.linkAlpha);
   const divider = () => <Box style={{ width: spacing.hairline * 2, height: layout.dividerHeight,
@@ -371,8 +543,13 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
                 cursor: "grab", active: { cursor: "grabbing" } };
             }}
             onDrag={(event) => dragNote(note(), event)}>
-              <Dynamic value={() => editing.value === id} style={{ grow: 1, minHeight: 0,
-                margin: [0, layout.handleSize, 0, 0] }}>
+              <Dynamic value={() => (note().session ? "session" : note().file !== undefined ? "file" : "note")}
+                style={{ grow: 1, minHeight: 0, margin: [0, layout.handleSize, 0, 0] }}>
+                {(kind) => kind === "session"
+                  ? <CanvasSessionBody session={() => note().session ?? { cli: "", cwd: "" }} />
+                  : kind === "file"
+                  ? <CanvasFileBody file={() => note().file ?? ""} cwd={props.cwd} zoom={() => camera.value.zoom} />
+                  : <Dynamic value={() => editing.value === id} style={{ grow: 1, minHeight: 0 }}>
                 {(on) => on ? <Box style={{ grow: 1, minHeight: 0 }} onDismiss={() => commit(id)}>
                   <TextInput style={{ grow: 1, minHeight: 0 }} autoFocus multiline value={draft}
                     onChange={(text) => { if (!canvasGesturesBlocked()) draft = text; }}
@@ -381,6 +558,7 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
                 </Box> : <Text lines={2} font={noteFont}
                   paint={() => ({ color: note().text ? palette().textPrimary : palette().textMuted })}>
                   {() => note().text || "Empty note"}</Text>}
+              </Dynamic>}
               </Dynamic>
               <Box style={() => ({ position: "absolute", top: 0, left: layout.noteWidth * camera.value.zoom - layout.handleSize,
                 width: layout.handleSize, height: layout.handleSize, align: "center", justify: "center" })}
@@ -403,7 +581,7 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
         style={{ height: spacing.toolbar, padding: layout.barPadding, gap: layout.barGap, align: "center" }}
         onPress={toolbar(() => {})} paint={floatingSurface}>
         <IconButton side="bottom" icon="plus" label="Add note" onPress={addNoteAtCenter} />
-        {divider()}
+        <IconButton side="bottom" icon="file" label="Add file or session" onPress={addItemAtCenter} />
         <IconButton side="bottom" icon="zoom-out" label="Zoom out" onPress={toolbar(() => stepCanvasZoom(camera, -1))} />
         <Box style={{ width: layout.readoutWidth, align: "center" }}
           onPress={toolbar(() => setCanvasZoom(camera, 1))}

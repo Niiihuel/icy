@@ -294,6 +294,12 @@ pub fn foreground_cmdline(master: &(dyn portable_pty::MasterPty + Send)) -> Opti
     os::foreground_cmdline(master)
 }
 
+/// Whether the PTY's foreground program is reading hidden input (a password prompt): canonical
+/// mode with echo off. Full-screen apps also turn echo off but leave canonical mode, so they don't match.
+pub fn awaits_secret(master: &(dyn portable_pty::MasterPty + Send)) -> bool {
+    os::awaits_secret(master)
+}
+
 /// Opens a URL or file in the host operating system's default handler.
 pub fn open_external(target: &str) -> io::Result<()> {
     os::open_external(target)

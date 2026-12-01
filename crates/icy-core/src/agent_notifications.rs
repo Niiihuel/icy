@@ -79,10 +79,9 @@ impl AgentNotifications {
         for state in self.sessions.values_mut() {
             state.present = false;
         }
-        for session in sessions
-            .iter()
-            .filter(|item| item.alive && item.cli != "terminal")
-        {
+        for session in sessions.iter().filter(|item| {
+            item.alive && (item.cli != "terminal" || item.status == AgentStatus::Blocked)
+        }) {
             let initialize = || Observed {
                 cli: session.cli.clone(),
                 status: session.status,
@@ -233,6 +232,36 @@ mod tests {
         let done = [agent(1, Idle), agent(2, Done)];
         assert!(events(&mut observer, now, &done).is_empty());
         assert_eq!(events(&mut observer, now + SETTLE, &done), [(2, Finished)]);
+    }
+
+    #[test]
+    fn a_shell_pane_waiting_for_a_secret_notifies_and_clears_silently() {
+        let shell = |status| SessionInfo {
+            cli: "terminal".into(),
+            ..agent(1, status)
+        };
+        let now = Instant::now();
+        let mut observer = AgentNotifications::default();
+        assert!(events(&mut observer, now, &[shell(Idle)]).is_empty());
+        assert!(events(&mut observer, now, &[shell(Idle), agent(2, Idle)]).is_empty());
+        assert_eq!(observer.deadline(), None);
+
+        let prompt = [shell(Blocked), agent(2, Idle)];
+        assert!(events(&mut observer, now + SETTLE, &prompt).is_empty());
+        assert_eq!(
+            events(&mut observer, now + SETTLE * 2, &prompt),
+            [(1, NeedsInput)]
+        );
+
+        assert!(
+            events(
+                &mut observer,
+                now + SETTLE * 3,
+                &[shell(Idle), agent(2, Idle)]
+            )
+            .is_empty()
+        );
+        assert_eq!(observer.deadline(), None);
     }
 
     #[test]

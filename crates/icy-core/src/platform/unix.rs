@@ -40,6 +40,19 @@ pub(super) fn foreground_cmdline(master: &(dyn portable_pty::MasterPty + Send)) 
     Some(String::from_utf8_lossy(&raw).into_owned())
 }
 
+pub(super) fn awaits_secret(master: &(dyn portable_pty::MasterPty + Send)) -> bool {
+    let Some(fd) = master.as_raw_fd() else {
+        return false;
+    };
+    // SAFETY: termios is plain old data, so an all-zero value is a valid buffer for tcgetattr to fill.
+    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: fd is the PTY master owned by `master`, which outlives this call, and termios is a valid out-pointer.
+    if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
+        return false;
+    }
+    (termios.c_lflag & libc::ICANON) != 0 && (termios.c_lflag & libc::ECHO) == 0
+}
+
 pub(super) fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
 }
@@ -686,4 +699,47 @@ pub(super) fn spawn_self_update_installer(staged_bin: &Path, current_exe: &Path)
         .stderr(Stdio::null())
         .spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portable_pty::{MasterPty, PtySize, native_pty_system};
+
+    /// Applies local-mode flags through the master fd, which on Linux shares the slave's line discipline.
+    fn set_local_mode(master: &dyn MasterPty, canonical: bool, echo: bool) {
+        let fd = master.as_raw_fd().expect("pty master has a raw fd on unix");
+        // SAFETY: termios is plain old data, so an all-zero value is a valid buffer for tcgetattr to fill.
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is the open PTY master held by `master`, and termios is a valid out-pointer.
+        assert_eq!(unsafe { libc::tcgetattr(fd, &mut termios) }, 0);
+        termios.c_lflag &= !(libc::ICANON | libc::ECHO);
+        if canonical {
+            termios.c_lflag |= libc::ICANON;
+        }
+        if echo {
+            termios.c_lflag |= libc::ECHO;
+        }
+        // SAFETY: fd is the open PTY master held by `master`, and termios is fully initialized.
+        assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) }, 0);
+    }
+
+    #[test]
+    fn awaits_secret_only_in_canonical_mode_without_echo() {
+        let pair = native_pty_system()
+            .openpty(PtySize::default())
+            .expect("open pty");
+        let master = pair.master.as_ref();
+        assert!(!awaits_secret(master));
+
+        set_local_mode(master, true, false);
+        assert!(awaits_secret(master));
+
+        set_local_mode(master, true, true);
+        assert!(!awaits_secret(master));
+
+        // Full-screen apps turn echo off but stay in raw (non-canonical) mode.
+        set_local_mode(master, false, false);
+        assert!(!awaits_secret(master));
+    }
 }

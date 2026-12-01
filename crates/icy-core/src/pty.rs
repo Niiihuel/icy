@@ -96,6 +96,12 @@ impl PtyHandle {
         crate::platform::foreground_cmdline(master.as_ref())
     }
 
+    pub fn awaits_secret(&self) -> bool {
+        self.master
+            .lock()
+            .is_ok_and(|master| crate::platform::awaits_secret(master.as_ref()))
+    }
+
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         self.master
             .lock()

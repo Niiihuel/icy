@@ -429,6 +429,8 @@ impl Session {
         } else {
             AgentStatus::Idle
         };
+        let secret = alive && self.pty.awaits_secret();
+        let status = if secret { AgentStatus::Blocked } else { status };
         SessionInfo {
             id: self.id,
             title,

@@ -151,6 +151,11 @@ pub(super) fn foreground_cmdline(_master: &(dyn portable_pty::MasterPty + Send))
     None
 }
 
+pub(super) fn awaits_secret(_master: &(dyn portable_pty::MasterPty + Send)) -> bool {
+    // ConPTY exposes no termios, so password prompts are not detected on Windows.
+    false
+}
+
 pub(super) fn echo_command(message: &str) -> (String, Vec<String>) {
     let comspec = env::var("COMSPEC")
         .ok()

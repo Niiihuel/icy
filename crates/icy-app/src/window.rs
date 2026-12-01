@@ -803,6 +803,7 @@ impl AppWindow {
         let [width, height] = pixels.map(|side| side as f32 / scale);
         let max_side = surface.renderer.device.limits().max_texture_dimension_2d as usize;
         let mut scene = self.host.frame(width, height, scale, max_side);
+        crate::canvas_dots::expand(&mut scene.items);
         let laid_out = Instant::now();
         let blasts = [&mut self.pixel_blast, &mut self.release_blast].map(|blast| {
             blast.paint(

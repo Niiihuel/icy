@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod browser;
+mod canvas_dots;
 mod desktop_notifications;
 mod font_preview;
 mod icons;
@@ -1456,6 +1457,7 @@ fn install_images_on_host(host: &mut Host, scale: f32) {
         host.set_image(name, rgba, size);
     }
     pixel_blast::install_masks(host);
+    canvas_dots::install_mask(host);
 }
 
 fn push_images(pusher: &Pusher, scale: f32) {

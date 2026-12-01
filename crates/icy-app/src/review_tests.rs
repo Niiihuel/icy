@@ -2826,6 +2826,19 @@ fn canvas_pane_label(frame: &Frame, label: &str) -> [f32; 4] {
         .unwrap_or_else(|| panic!("missing {label}"))
 }
 
+/// The origin is labelled with the workspace name. The tab title repeats it but paints later,
+/// so the canvas label is the first one in paint order.
+fn canvas_origin_label(frame: &Frame) -> [f32; 4] {
+    frame
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Text { text, rect, .. } if text == "project" => Some(*rect),
+            _ => None,
+        })
+        .expect("missing canvas origin label")
+}
+
 fn canvas_gesture_board() -> Value {
     json!({"notes": [
         {"id": 0, "x": 32.0, "y": 144.0, "text": "first note"},
@@ -2864,6 +2877,7 @@ fn canvas_gesture_host(root: &Path, board: Option<&Value>) -> Host {
         })
         .unwrap();
     install_fonts(&mut host);
+    install_images_on_host(&mut host, 1.);
     host.push(json!({"view": "viewport", "data": [640, 800]}).to_string());
     frame(&mut host);
     host
@@ -2878,7 +2892,7 @@ fn canvas_gesture_assert_saved(root: &Path, board: Value) {
 }
 
 fn canvas_gesture_origin(host: &mut Host) -> [f32; 2] {
-    let [x, y, _, _] = canvas_pane_label(&frame(host), "Workspace origin");
+    let [x, y, _, _] = canvas_origin_label(&frame(host));
     [x - 12., y]
 }
 
@@ -2907,6 +2921,25 @@ fn canvas_gesture_double_click(host: &mut Host, point: [f32; 2]) {
     }
 }
 
+/// The topmost toolbar glyph by its rasterized mask (glyphs are tinted, so the mask is stable).
+fn canvas_glyph(frame: &Frame, name: &str) -> Option<[f32; 4]> {
+    let glyph = icons::load_static(1.)
+        .into_iter()
+        .find(|p| p.0 == name)
+        .unwrap()
+        .1;
+    frame.items.iter().rev().find_map(|item| match item {
+        Item::Image { image, rect, .. } if image.rgba.as_ref() == glyph.as_slice() => Some(*rect),
+        _ => None,
+    })
+}
+
+fn canvas_click_glyph(host: &mut Host, name: &str) {
+    let [x, y, w, h] = canvas_glyph(&frame(host), name).unwrap_or_else(|| panic!("missing {name}"));
+    updater_modal_click(host, [x + w / 2., y + h / 2.]);
+    frame(host);
+}
+
 fn canvas_gesture_has_label(frame: &Frame, label: &str) -> bool {
     frame
         .items
@@ -2919,7 +2952,7 @@ fn canvas_gesture_double_click_creates_and_opens_at_camera_coordinates() {
     let root = tempfile::tempdir().unwrap();
     let empty = json!({"notes": [], "links": [], "next_id": 0});
     let mut host = canvas_gesture_host(root.path(), Some(&empty));
-    canvas_gesture_click_label(&mut host, "+");
+    canvas_click_glyph(&mut host, "glyph:zoom-in");
     canvas_pane_label(&frame(&mut host), "125%");
     let origin = canvas_gesture_origin(&mut host);
     canvas_gesture_drag(
@@ -2987,7 +3020,7 @@ fn canvas_gesture_drag_changes_only_note_position() {
     let mut board = canvas_gesture_board();
     board["links"] = json!([{"from": 0, "to": 1}]);
     let mut host = canvas_gesture_host(root.path(), Some(&board));
-    canvas_gesture_click_label(&mut host, "+");
+    canvas_click_glyph(&mut host, "glyph:zoom-in");
     let [x, y, _, _] = canvas_pane_label(&frame(&mut host), "first note");
     canvas_gesture_drag(&mut host, [x + 8., y + 8.], [x + 48., y + 38.]);
     let [after_x, after_y, _, _] = canvas_pane_label(&frame(&mut host), "first note");
@@ -2999,7 +3032,8 @@ fn canvas_gesture_drag_changes_only_note_position() {
     let mut reopened = canvas_gesture_host(root.path(), None);
     let [nx, ny, _, _] = canvas_pane_label(&frame(&mut reopened), "first note");
     let [ox, oy] = canvas_gesture_origin(&mut reopened);
-    assert_eq!([nx - ox, ny - oy], [72., 176.]);
+    // Note position plus `canvasLayout.notePadding`.
+    assert_eq!([nx - ox, ny - oy], [76., 180.]);
 }
 
 #[test]
@@ -3044,12 +3078,12 @@ fn canvas_gesture_toolbar_delete_removes_selected_note_and_links() {
     let mut board = canvas_gesture_board();
     board["links"] = json!([{"from": 0, "to": 1}]);
     let mut host = canvas_gesture_host(root.path(), Some(&board));
-    assert!(!canvas_gesture_has_label(&frame(&mut host), "Delete"));
+    assert!(!canvas_glyph(&frame(&mut host), "glyph:trash").is_some());
     canvas_gesture_click_label(&mut host, "first note");
-    canvas_gesture_click_label(&mut host, "Delete");
+    canvas_click_glyph(&mut host, "glyph:trash");
     let rendered = frame(&mut host);
     assert!(!canvas_gesture_has_label(&rendered, "first note"));
-    assert!(!canvas_gesture_has_label(&rendered, "Delete"));
+    assert!(!canvas_glyph(&rendered, "glyph:trash").is_some());
     canvas_pane_label(&rendered, "second note");
     board["notes"].as_array_mut().unwrap().remove(0);
     board["links"] = json!([]);
@@ -3090,7 +3124,7 @@ fn canvas_gesture_notes_do_not_pan_but_empty_surface_does() {
         canvas_gesture_drag(&mut host, point(72., 178.), point(96., 196.));
         canvas_gesture_drag(&mut host, point(48., 320.), point(72., 338.));
         canvas_gesture_double_click(&mut host, point(64., 350.));
-        canvas_gesture_click_label(&mut host, "Delete");
+        canvas_click_glyph(&mut host, "glyph:trash");
         assert_eq!(canvas_gesture_origin(&mut host), panned);
         assert!(!host.focused());
         canvas_pane_label(&frame(&mut host), "first note");
@@ -3191,8 +3225,18 @@ fn canvas_pane_opens_from_launcher_and_sidebar() {
         tiling.open_pane(2, false);
         host.push(json!({"view": "tiling", "data": tiling.snapshot()}).to_string());
         let rendered = frame(&mut host);
-        for label in ["Workspace origin", "−", "100%", "+", "Reset view"] {
-            canvas_pane_label(&rendered, label);
+        canvas_origin_label(&rendered);
+        canvas_pane_label(&rendered, "100%");
+        for glyph in [
+            "glyph:plus",
+            "glyph:zoom-out",
+            "glyph:zoom-in",
+            "glyph:home",
+        ] {
+            assert!(
+                canvas_glyph(&rendered, glyph).is_some(),
+                "{entry}: missing {glyph}"
+            );
         }
     }
 }
@@ -3209,16 +3253,31 @@ fn canvas_pane_camera_buttons_drag_and_host_gestures() {
     click_label(&mut host, "Canvas");
     tiling.open_pane(2, false);
     host.push(json!({"view": "tiling", "data": tiling.snapshot()}).to_string());
-    let initial = canvas_pane_label(&frame(&mut host), "Workspace origin");
-    canvas_pane_label(&click_label(&mut host, "+"), "125%");
-    canvas_pane_label(&click_label(&mut host, "−"), "100%");
+    let initial = canvas_origin_label(&frame(&mut host));
+    canvas_pane_label(
+        &{
+            canvas_click_glyph(&mut host, "glyph:zoom-in");
+            frame(&mut host)
+        },
+        "125%",
+    );
+    canvas_pane_label(
+        &{
+            canvas_click_glyph(&mut host, "glyph:zoom-out");
+            frame(&mut host)
+        },
+        "100%",
+    );
 
     let [x, y, _, _] = initial;
+    // Leave the toolbar first: the zoom button's tooltip would otherwise cover the origin.
+    host.pointer_move(None);
+    frame(&mut host);
     host.pointer_move(Some([x, y]));
     host.pointer_down(PointSelection::Place);
     host.pointer_move(Some([x + 24., y + 18.]));
     host.pointer_up();
-    let panned = canvas_pane_label(&frame(&mut host), "Workspace origin");
+    let panned = canvas_origin_label(&frame(&mut host));
     assert_eq!([panned[0] - x, panned[1] - y], [24., 18.]);
     assert!(
         rx.try_iter()
@@ -3234,9 +3293,12 @@ fn canvas_pane_camera_buttons_drag_and_host_gestures() {
         host.push(json!({"view": view, "data": delta}).to_string());
         canvas_pane_label(&frame(&mut host), zoom);
     }
-    let reset = click_label(&mut host, "Reset view");
+    let reset = {
+        canvas_click_glyph(&mut host, "glyph:home");
+        frame(&mut host)
+    };
     canvas_pane_label(&reset, "100%");
-    assert_eq!(canvas_pane_label(&reset, "Workspace origin"), initial);
+    assert_eq!(canvas_origin_label(&reset), initial);
     host.pointer_move(None);
     frame(&mut host);
     assert!(

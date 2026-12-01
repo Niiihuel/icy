@@ -103,43 +103,29 @@ function zoomHoveredCanvas(gesture: "canvasWheel" | "canvasPinch", delta: number
   setCanvasZoom(camera, camera.value.zoom + change);
 }
 
-function CanvasGrid(props: { origin: () => [number, number]; step: () => number }): Element {
+// One tile carries the pitch, phase and dot size; Rust (`canvas_dots.rs`) repeats it across the pane clip.
+function CanvasDots(props: { origin: () => [number, number]; zoom: () => number }): Element {
   const layout = canvasLayout;
-  const phase = (axis: number) => ((props.origin()[axis] % props.step()) + props.step()) % props.step();
-  const lines = (axis: number) => () => Array.from({ length: Math.ceil(viewportSize.value[axis] / props.step()) }, (_, i) => i);
-  const ink = () => ({ background: withAlpha(palette().border, layout.gridAlpha) });
-  return (
-    <Box style={{ position: "absolute", left: 0, top: 0 }}>
-      <For each={lines(0)} key={(line) => line}>
-        {(line) => <Box style={() => ({ position: "absolute", left: phase(0) + line() * props.step(), top: 0,
-          width: layout.gridWidth, height: viewportSize.value[1] })} paint={ink} />}
-      </For>
-      <For each={lines(1)} key={(line) => line}>
-        {(line) => <Box style={() => ({ position: "absolute", left: 0, top: phase(1) + line() * props.step(),
-          width: viewportSize.value[0], height: layout.gridWidth })} paint={ink} />}
-      </For>
-    </Box>
-  );
-}
-
-function CanvasCameraButton(props: { label: string; hint: string; onPress: () => void }): Element {
-  const layout = canvasLayout;
-  return (
-    <Box style={{ minWidth: layout.controlHeight, height: layout.controlHeight, padding: [0, layout.gap, 0, layout.gap],
-      align: "center", justify: "center" }} onPress={props.onPress}
-      paint={() => ({ radius: layout.controlRadius, cursor: "pointer", a11y: { role: "button", label: props.hint },
-        hover: { background: chromeHighlight() }, transitions: [smoothTransition("background", layout.controlMotion)] })}>
-      <Text font={{ family: fontFamilies.sans, size: typeScale.label }} paint={() => ({ color: palette().textPrimary })}>
-        {props.label}
-      </Text>
-    </Box>
-  );
+  const step = () => {
+    let pitch = layout.gridStep * props.zoom();
+    while (pitch < layout.gridStep * layout.dotLod) pitch *= 2;
+    while (pitch >= layout.gridStep / layout.dotLod) pitch /= 2;
+    return pitch;
+  };
+  // Wrapped into the first cell so the tile never leaves the viewport and gets culled.
+  const phase = (axis: number) => {
+    const pitch = step();
+    return (((props.origin()[axis] - pitch / 2) % pitch) + pitch) % pitch;
+  };
+  return <Box style={() => ({ position: "absolute", left: phase(0), top: phase(1), width: step(), height: step() })}
+    paint={() => ({ mask: layout.dotMask, radius: layout.dotRadius,
+      background: withAlpha(palette().textMuted, layout.dotAlpha) })} />;
 }
 
 type CanvasPoint = [number, number];
 
 // The renderer has no rotated boxes. Route connections through a shared midpoint with three straight segments.
-function CanvasConnection(props: { from: () => CanvasPoint; to: () => CanvasPoint }): Element {
+function CanvasConnection(props: { from: () => CanvasPoint; to: () => CanvasPoint; color: () => number }): Element {
   const segment = (index: number) => {
     const [ax, ay] = props.from();
     const [bx, by] = props.to();
@@ -155,7 +141,7 @@ function CanvasConnection(props: { from: () => CanvasPoint; to: () => CanvasPoin
       return { position: "absolute", left: Math.min(x, endX), top: Math.min(y, endY),
         width: width === 0 && height === 0 ? 0 : Math.max(Math.abs(width), thickness),
         height: Math.max(Math.abs(height), thickness) };
-    }} paint={() => ({ background: accent().brand })} />)}
+    }} paint={() => ({ background: props.color() })} />)}
   </Box>;
 }
 
@@ -314,6 +300,17 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
     click = undefined;
     action();
   };
+  const addNoteAtCenter = toolbar(() => {
+    const zoom = camera.value.zoom;
+    const [ox, oy] = origin();
+    const x = (jsnir.columns.width[paneId] / 2 - ox) / zoom - layout.noteWidth / 2;
+    const y = (jsnir.columns.height[paneId] / 2 - oy) / zoom - layout.noteHeight / 2;
+    mutate(() => openEditor(actions.addNote(x, y, ""), ""));
+  });
+  const linkColor = (from: number, to: number) => selected.value === from || selected.value === to
+    ? accent().brand : withAlpha(palette().textMuted, layout.linkAlpha);
+  const divider = () => <Box style={{ width: spacing.hairline * 2, height: layout.dividerHeight,
+    margin: [0, layout.gap, 0, layout.gap] }} paint={() => ({ background: palette().border })} />;
   const deleteSelected = toolbar(() => {
     const id = selected.value;
     if (id === undefined) return;
@@ -326,7 +323,7 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
   return (
     <Box ref={(id) => { paneId = id; }}
       style={{ grow: 1, minWidth: 0, minHeight: 0, clip: true, align: "center", padding: layout.inset }}
-      paint={() => ({ background: palette().appBg })}
+      paint={() => ({ background: windowUnderlay(palette().appBg) })}
       onHover={(inside) => {
         if (inside) {
           hoveredCanvas = camera;
@@ -336,23 +333,24 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
       <Box ref={(id) => { surfaceId = id; }}
         style={() => ({ position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1] })}
         paint={{ cursor: "grab", active: { cursor: "grabbing" } }} onDrag={pan}>
-        <CanvasGrid origin={origin} step={() => layout.gridStep * camera.value.zoom} />
+        <CanvasDots origin={origin} zoom={() => camera.value.zoom} />
         <Row style={() => ({ position: "absolute", left: origin()[0], top: origin()[1], align: "center", gap: layout.gap })}>
           <Box style={{ width: layout.markerSize, height: layout.markerSize }}
             paint={() => ({ background: accent().brandText, radius: radii.sm })} />
-          <Text font={{ family: fontFamilies.sans, size: typeScale.label }}
-            paint={() => ({ color: palette().textSecondary })}>Workspace origin</Text>
+          <Text font={{ family: fontFamilies.mono, size: typeScale.caption }}
+            paint={() => ({ color: palette().textMuted })}>{basename(props.cwd)}</Text>
         </Row>
         <For each={() => board.read()?.links ?? []} key={({ from, to }) => `${from}:${to}`}>
           {(link) => {
             const center = (id: number) => noteCenter(notes().find((note) => note.id === id)!);
-            return <CanvasConnection from={() => center(link().from)} to={() => center(link().to)} />;
+            return <CanvasConnection from={() => center(link().from)} to={() => center(link().to)}
+              color={() => linkColor(link().from, link().to)} />;
           }}
         </For>
         <Dynamic value={() => connecting.value?.id} style={{ position: "absolute", left: 0, top: 0 }}>
           {(id) => id === undefined ? <Box /> : <CanvasConnection
             from={() => noteCenter(notes().find((note) => note.id === id)!)}
-            to={() => screenPoint(connecting.value?.point ?? [0, 0])} />}
+            to={() => screenPoint(connecting.value?.point ?? [0, 0])} color={() => accent().brand} />}
         </Dynamic>
         <For each={notes} key={(note) => note.id}>
           {(note) => {
@@ -362,9 +360,16 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
               const zoom = camera.value.zoom;
               return { position: "absolute", left: x, top: y, width: layout.noteWidth * zoom,
                 height: layout.noteHeight * zoom, padding: layout.notePadding, clip: true };
-            }} paint={() => ({ background: palette().cardBg, radius: layout.noteRadius,
-              edge: selected.value === id ? accent().brand : palette().border, edgeWidth: spacing.hairline,
-              cursor: "grab", active: { cursor: "grabbing" } })}
+            }} paint={() => {
+              const isSelected = selected.value === id;
+              return { ...popupMaterial(palette().cardBg), radius: layout.noteRadius,
+                edge: isSelected ? accent().brand : palette().border,
+                edgeWidth: isSelected ? layout.selectedEdge : spacing.hairline,
+                shadows: [moving.value?.id === id ? shadows.dragGhost : shadows.card],
+                hover: isSelected ? undefined : { edge: hoverBorder() },
+                transitions: [smoothTransition("edge", motion.fast)],
+                cursor: "grab", active: { cursor: "grabbing" } };
+            }}
             onDrag={(event) => dragNote(note(), event)}>
               <Dynamic value={() => editing.value === id} style={{ grow: 1, minHeight: 0,
                 margin: [0, layout.handleSize, 0, 0] }}>
@@ -374,35 +379,51 @@ function CanvasView(props: { cwd: string; paintOffset?: () => CanvasPoint; onBoa
                     placeholder="Write a note…" placeholderColor={palette().textSecondary}
                     font={noteFont} paint={() => ({ color: palette().textPrimary })} />
                 </Box> : <Text lines={2} font={noteFont}
-                  paint={() => ({ color: palette().textPrimary })}>{() => note().text || "Empty note"}</Text>}
+                  paint={() => ({ color: note().text ? palette().textPrimary : palette().textMuted })}>
+                  {() => note().text || "Empty note"}</Text>}
               </Dynamic>
               <Box style={() => ({ position: "absolute", top: 0, left: layout.noteWidth * camera.value.zoom - layout.handleSize,
                 width: layout.handleSize, height: layout.handleSize, align: "center", justify: "center" })}
-                paint={() => ({ cursor: "grab", hover: { background: chromeHighlight() }, radius: layout.noteRadius,
-                  a11y: { label: "Connect note" } })} onDrag={(event) => dragLink(id, event)}>
-                <Text font={noteFont} paint={() => ({ color: accent().brandText })}>↗</Text>
+                paint={{ cursor: "pointer", a11y: { role: "button", label: "Connect note" } }}
+                onDrag={(event) => dragLink(id, event)}>
+                <Glyph name="share" size={layout.handleIcon} color={() => palette().textMuted}
+                  hover={() => accent().brandText} />
               </Box>
             </Box>;
           }}
         </For>
       </Box>
+      <Show when={() => notes().length === 0 && !!board.read()}>
+        {() => <Box style={{ position: "absolute", left: 0, top: 0, width: viewportSize.value[0],
+          height: viewportSize.value[1], align: "center", justify: "center" }}>
+          <EmptyState compact centered title="Empty canvas" detail="Double-click anywhere or use Add note." />
+        </Box>}
+      </Show>
       <Row ref={(id) => { toolbarId = id; }}
-        style={{ height: spacing.toolbar, padding: layout.barPadding, gap: layout.gap, align: "center" }}
-        onPress={toolbar(() => {})} paint={canvasFirstCardPaint}>
-        <CanvasCameraButton label="−" hint="Zoom out" onPress={toolbar(() => stepCanvasZoom(camera, -1))} />
-        <Box style={{ width: layout.readoutWidth, align: "center" }}>
+        style={{ height: spacing.toolbar, padding: layout.barPadding, gap: layout.barGap, align: "center" }}
+        onPress={toolbar(() => {})} paint={floatingSurface}>
+        <IconButton side="bottom" icon="plus" label="Add note" onPress={addNoteAtCenter} />
+        {divider()}
+        <IconButton side="bottom" icon="zoom-out" label="Zoom out" onPress={toolbar(() => stepCanvasZoom(camera, -1))} />
+        <Box style={{ width: layout.readoutWidth, align: "center" }}
+          onPress={toolbar(() => setCanvasZoom(camera, 1))}
+          paint={{ cursor: "pointer", a11y: { role: "button", label: "Zoom to 100%" } }}>
           <Text font={{ family: fontFamilies.mono, size: typeScale.caption }} paint={() => ({ color: palette().textPrimary })}>
             {() => `${Math.round(camera.value.zoom * 100)}%`}
           </Text>
         </Box>
-        <CanvasCameraButton label="+" hint="Zoom in" onPress={toolbar(() => stepCanvasZoom(camera, 1))} />
-        <CanvasCameraButton label="Reset view" hint="Reset view" onPress={toolbar(() => { camera.value = initialCanvasCamera; })} />
+        <IconButton side="bottom" icon="zoom-in" label="Zoom in" onPress={toolbar(() => stepCanvasZoom(camera, 1))} />
+        <IconButton side="bottom" icon="home" label="Reset view" onPress={toolbar(() => { camera.value = initialCanvasCamera; })} />
         <Show when={() => selected.value !== undefined}>
-          {() => <CanvasCameraButton label="Delete" hint="Delete selected note" onPress={deleteSelected} />}
+          {() => <Row style={{ align: "center" }}>
+            {divider()}
+            <IconButton side="bottom" icon="trash" label="Delete note" onPress={deleteSelected} />
+          </Row>}
         </Show>
       </Row>
       <Show when={() => !!saveError.value}>
-        {() => <Text font={noteFont} paint={() => ({ color: palette().textSecondary })}>{saveError}</Text>}
+        {() => <Text style={{ margin: [layout.gap, 0, 0, 0] }} font={{ family: fontFamilies.sans, size: typeScale.caption }}
+          paint={() => ({ color: palette().textSecondary })}>{saveError}</Text>}
       </Show>
     </Box>
   );

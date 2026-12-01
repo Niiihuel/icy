@@ -470,9 +470,10 @@ function ReleaseNotesModal(): Element {
           onDismiss={close}
         >
           <UpdaterScrim onPress={close} />
+          {/* The hairline inset keeps the opaque cover and the glass footer inside the card's edge. */}
           <Column
             style={() => ({
-              width: width(), clip: true,
+              width: width(), clip: true, padding: spacing.hairline,
               maxHeight: Math.min(layout.maxHeight, Math.max(1, viewportSize.value[1] - 2 * layout.viewportInset)),
             })}
             onPress={() => {}}
@@ -495,10 +496,11 @@ function ReleaseNotesModal(): Element {
                 <Column style={{ gap: spacing.unit }}>
                   <Text font={{ family: fontFamilies.sans, size: layout.coverTitleSize, weight: fontWeights.medium }}
                     paint={() => ({ color: palette().textPrimary, a11y: { role: "heading" } })}>{title}</Text>
-                  <Row style={{ align: "center", gap: spacing.unit * 2 }}>
+                  {/* No row gap: a hidden version would still leave it before the date. */}
+                  <Row style={{ align: "center" }}>
                     <Show when={showVersion}>
                       {() => (
-                        <Text font={{ family: fontFamilies.mono, size: typeScale.tiny }}
+                        <Text style={{ margin: [0, spacing.unit * 2, 0, 0] }} font={{ family: fontFamilies.mono, size: typeScale.tiny }}
                           paint={() => ({ color: accent().brandText })}>{version}</Text>
                       )}
                     </Show>

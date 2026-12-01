@@ -6,6 +6,7 @@ mod canvas_dots;
 mod desktop_notifications;
 mod font_preview;
 mod icons;
+mod liquid_ascii;
 mod mcp;
 mod pixel_blast;
 mod release_glow;
@@ -1515,6 +1516,7 @@ fn install_images_on_host(host: &mut Host, scale: f32) {
     }
     pixel_blast::install_masks(host);
     canvas_dots::install_mask(host);
+    liquid_ascii::install(host);
 }
 
 fn push_images(pusher: &Pusher, scale: f32) {
@@ -2621,6 +2623,37 @@ fn spawn_github_probe(cwd: PathBuf, tx: mpsc::Sender<BridgeEvent>) {
         });
 }
 
+fn preview_update_enabled() -> bool {
+    std::env::var("ICY_PREVIEW_UPDATE")
+        .ok()
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE"))
+}
+
+fn preview_update_state() -> updater::UpdateState {
+    let mut state = updater::UpdateState::initial();
+    state.has_update = true;
+    state.available_version = "0.1.8-preview".into();
+    state.status_text = "Preview update ready to download (simulated)".into();
+    state.asset = Some(updater::ReleaseAsset {
+        url: "https://example.invalid/icy-preview".into(),
+        size: 16_000_000,
+        sha256: String::new(),
+    });
+    state.notes.version = "0.1.8-preview".into();
+    state.notes.title = "Liquid ASCII updater & redesigned restart modal".into();
+    state.notes.published_at = "Preview".into();
+    state.notes.summary =
+        "Simulated update triggered via `ICY_PREVIEW_UPDATE=1` to preview the **Liquid ASCII** shader and restart modal."
+            .into();
+    state.notes.highlights = vec![
+        "Native WGSL fragment shaders rendered directly inside JSNIR layout nodes.".into(),
+        "Animated **Liquid ASCII** progress bar with Geist Mono glyph ramp and pointer ripples."
+            .into(),
+        "Redesigned restart confirmation modal with monospace version chips.".into(),
+    ];
+    state
+}
+
 fn spawn_update_check(etag: Option<String>, tx: mpsc::Sender<BridgeEvent>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("icy-update-check".into())
@@ -2649,6 +2682,38 @@ fn spawn_update_download(manager: &Arc<Mutex<SessionManager>>, tx: &mpsc::Sender
 
     let worker_manager = Arc::clone(manager);
     let worker_tx = tx.clone();
+    if preview_update_enabled() {
+        let _ = std::thread::Builder::new()
+            .name("icy-update-preview".into())
+            .spawn(move || {
+                for pct in 0..=100u8 {
+                    {
+                        let mut guard = worker_manager.lock().unwrap();
+                        guard.update.stage = "downloading".into();
+                        guard.update.progress = pct;
+                        guard.update.status_text = format!("Downloading preview update… {pct}%");
+                    }
+                    let _ = worker_tx.send(BridgeEvent::UpdateChanged);
+                    std::thread::sleep(Duration::from_millis(70));
+                }
+                {
+                    let mut guard = worker_manager.lock().unwrap();
+                    guard.update.stage = "verifying".into();
+                    guard.update.progress = 100;
+                    guard.update.status_text = "Verifying checksum…".into();
+                }
+                let _ = worker_tx.send(BridgeEvent::UpdateChanged);
+                std::thread::sleep(Duration::from_millis(1200));
+                {
+                    let mut guard = worker_manager.lock().unwrap();
+                    guard.update.stage = "ready".into();
+                    guard.update.progress = 100;
+                    guard.update.status_text = "Ready to install & restart".into();
+                }
+                let _ = worker_tx.send(BridgeEvent::UpdateChanged);
+            });
+        return;
+    }
     let worker = std::thread::Builder::new()
         .name("icy-update-download".into())
         .spawn(move || {
@@ -3769,6 +3834,11 @@ fn handle_request(
         }
         "confirmRestartUpdate" => {
             let mut guard = manager.lock().unwrap();
+            if preview_update_enabled() {
+                guard.update = preview_update_state();
+                let _ = tx.send(BridgeEvent::UpdateChanged);
+                return Ok("ok".into());
+            }
             if guard.restarting_for_update {
                 return Ok("ok".into());
             }
@@ -4062,7 +4132,8 @@ fn run_bridge(
             let due = update_schedule
                 .deadline()
                 .is_some_and(|deadline| deadline <= now);
-            if (manual_update_check || due)
+            if !preview_update_enabled()
+                && (manual_update_check || due)
                 && guard.update.can_check()
                 && update_schedule.can_check(now)
             {
@@ -4593,6 +4664,9 @@ fn main() -> ExitCode {
     });
 
     let mut session_manager = SessionManager::new(cwd.clone(), on_pty_update);
+    if offscreen_path.is_none() && preview_update_enabled() {
+        session_manager.update = preview_update_state();
+    }
     if offscreen_path.is_none()
         && let Err(error) = session_manager.attach_sessions(&tx)
     {
@@ -5482,14 +5556,19 @@ mod tests {
         assert!(frame(&mut host).items.iter().any(|item| matches!(item,
             Item::Text { text, rect, clip, .. } if text == "Download update" && rect[0] >= 224. && clip[2] > 0.
         )));
+        liquid_ascii::install(&mut host);
         let downloading = updater::UpdateState {
             stage: "downloading".into(),
             progress: 35,
             ..update
         };
         host.push(json!({ "view": "update", "data": downloading }).to_string());
-        assert!(frame(&mut host).items.iter().any(|item| matches!(item,
-            Item::Text { text, clip, .. } if text == "Downloading… 35%" && clip[2] > 0.
+        let downloading_frame = frame(&mut host);
+        assert!(downloading_frame.items.iter().any(|item| matches!(item,
+            Item::Text { text, rect, clip, .. } if text == "35%" && rect[0] >= 224. && clip[2] > 0.
+        )));
+        assert!(downloading_frame.items.iter().any(|item| matches!(item,
+            Item::Shader { rect, params, .. } if rect[0] >= 224. && (params[0] - 0.35).abs() < 1e-3
         )));
         host.escape();
 

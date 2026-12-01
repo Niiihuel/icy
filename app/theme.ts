@@ -1111,12 +1111,37 @@ const releaseNotesLayout = {
 const restartConfirmLayout = {
   width: 420,
   viewportInset: spacing.unit * 4,
-  padding: spacing.unit * 4,
+  padding: spacing.unit * 5,
   gap: spacing.unit * 3,
-  iconTile: spacing.railButton,
-  icon: 18,
+  titleGap: spacing.unit * 2,
+  // Version pills: kbd chips in Geist Mono, the target version tinted by the accent.
+  chipHeight: spacing.unit * 5.5,
+  chipPadding: [0, spacing.unit * 2, 0, spacing.unit * 2] as [number, number, number, number],
+  chipGap: spacing.unit * 1.5,
+  arrowIcon: 12,
+  footerPadding: [spacing.unit * 3, spacing.unit * 5, spacing.unit * 3, spacing.unit * 5] as [number, number, number, number],
   compactAt: 340,
   layer: 2100,
+};
+
+// Liquid ASCII progress shader (`updater:liquid-ascii` + `updater:ascii-atlas`).
+const updaterProgressLayout = {
+  shader: "updater:liquid-ascii",
+  atlas: "updater:ascii-atlas",
+  glyphCount: 11,
+  height: spacing.control,
+  cellHeight: 9,
+  radius: radii.md,
+  compactWidth: spacing.unit * 12,
+  compactHeight: spacing.unit * 4,
+  compactCellHeight: 8,
+  compactRadius: radii.sm,
+  footerBarWidth: 168,
+  settingsBarWidth: 160,
+  popoverBarWidth: 256,
+  gap: spacing.unit * 1.5,
+  percentMinWidth: spacing.unit * 7,
+  emptyDotOpacity: 0.24,
 };
 
 // niri window-open (150 ms ease-out-expo, scale 0.5 → 1) and window-close (scale 1 → 0.8);

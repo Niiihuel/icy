@@ -840,30 +840,38 @@ function SettingsView(): Element {
                   control={
                     <Show when={() => up().hasUpdate || updateReady()}>
                       {() => (
-                        <PrimaryButton
-                          label={() =>
-                            updateReady()
-                              ? "Install & Restart"
-                              : updateBusy()
-                                ? `${up().progress}%`
-                                : !up().asset
-                                  ? "View release"
-                                  : updateFailed()
-                                    ? "Retry download"
-                                    : "Download"
-                          }
-                          height={28}
-                          disabled={() => updateBusy() || updateChecking()}
-                          onPress={() => {
-                            if (updateReady()) {
-                              restartConfirmOpen.value = true;
-                            } else if (!up().asset) {
-                              openExternal(up().notes.releaseUrl);
-                            } else {
-                              startUpdateDownload();
-                            }
-                          }}
-                        />
+                        <Dynamic value={updateBusy} style={{ shrink: 0 }}>
+                          {(busy) => busy ? (
+                            <UpdateProgressBar
+                              width={updaterProgressLayout.settingsBarWidth}
+                              height={spacing.control}
+                              showLabel
+                            />
+                          ) : (
+                            <PrimaryButton
+                              label={() =>
+                                updateReady()
+                                  ? "Install & Restart"
+                                  : !up().asset
+                                    ? "View release"
+                                    : updateFailed()
+                                      ? "Retry download"
+                                      : "Download"
+                              }
+                              height={spacing.control}
+                              disabled={updateChecking}
+                              onPress={() => {
+                                if (updateReady()) {
+                                  restartConfirmOpen.value = true;
+                                } else if (!up().asset) {
+                                  openExternal(up().notes.releaseUrl);
+                                } else {
+                                  startUpdateDownload();
+                                }
+                              }}
+                            />
+                          )}
+                        </Dynamic>
                       )}
                     </Show>
                   }

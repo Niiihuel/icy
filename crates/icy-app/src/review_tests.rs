@@ -189,7 +189,7 @@ fn translucent_chrome_aligns_the_header_and_blurs_one_layer_per_overlay() {
     assert_eq!(backdrop_rects(&restart), [[0., 0., 640., 800.]]);
     assert!(has_fill(
         &restart,
-        text_point(&restart, "Restart icy to install update?"),
+        text_point(&restart, "Restart to update icy"),
         [23, 23, 23, 143],
     ));
 }
@@ -555,6 +555,7 @@ fn updater_modal_host(name: &str, viewport: [u32; 2]) -> (Host, mpsc::Receiver<V
     )
     .unwrap();
     install_fonts(&mut host);
+    liquid_ascii::install(&mut host);
     (host, rx)
 }
 
@@ -616,7 +617,7 @@ fn updater_modal_release_notes_uses_canvas_first_motion() {
 
 #[test]
 fn updater_modal_restart_uses_canvas_first_motion() {
-    updater_modal_canvas_first("restartConfirmOpen", "Restart icy to install update?", 420.);
+    updater_modal_canvas_first("restartConfirmOpen", "Restart to update icy", 420.);
 }
 
 fn updater_modal_canvas_first(open: &str, label: &str, expected_width: f32) {
@@ -703,7 +704,14 @@ fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
         requests(),
         [json!({"type": "openExternal", "url": state.notes.release_url})]
     );
-    updater_modal_click(&mut host, updater_modal_label(&notes, "Downloading 42%"));
+    assert!(
+        notes.items.iter().any(|item| matches!(
+            item,
+            Item::Shader { params, texture: Some(_), .. } if (params[0] - 0.42).abs() < 1e-3
+        )),
+        "downloading footer must render the Liquid ASCII progress shader"
+    );
+    updater_modal_click(&mut host, updater_modal_label(&notes, "42%"));
     assert_eq!(
         updater_modal_label(&frame(&mut host), "View on GitHub"),
         github
@@ -731,7 +739,7 @@ fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
         "restart card must fit the narrow viewport"
     );
     updater_modal_click(&mut host, updater_modal_label(&confirm, "Later"));
-    assert!(text_top(&frame(&mut host), "Restart & Install Now").is_none());
+    assert!(text_top(&frame(&mut host), "Restart now").is_none());
     assert!(requests().is_empty());
 
     open_updater_modal(&mut host);
@@ -739,11 +747,8 @@ fn updater_modal_preserves_actions_and_scrolls_notes_without_moving_footer() {
     updater_modal_click(&mut host, updater_modal_label(&ready, "Install & Restart"));
     let confirm = frame(&mut host);
     assert!(requests().is_empty());
-    updater_modal_click(
-        &mut host,
-        updater_modal_label(&confirm, "Restart & Install Now"),
-    );
-    assert!(text_top(&frame(&mut host), "Restart & Install Now").is_none());
+    updater_modal_click(&mut host, updater_modal_label(&confirm, "Restart now"));
+    assert!(text_top(&frame(&mut host), "Restart now").is_none());
     assert_eq!(requests(), [json!({"type": "confirmRestartUpdate"})]);
 }
 

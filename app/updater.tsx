@@ -238,23 +238,83 @@ function ReleaseNotesCover(props: {
   );
 }
 
-function UpdateProgressBar(props: { width: number; height?: number }): Element {
-  const height = props.height ?? 4;
+function UpdateProgressBar(props: {
+  width?: number;
+  grow?: number;
+  height?: number;
+  compact?: boolean;
+  showLabel?: boolean;
+}): Element {
+  const layout = updaterProgressLayout;
+  const compact = props.compact ?? false;
+  const height = props.height ?? (compact ? layout.compactHeight : layout.height);
+  const cellHeight = compact ? layout.compactCellHeight : layout.cellHeight;
+  const radius = compact ? layout.compactRadius : layout.radius;
   const pct = () => Math.max(0, Math.min(100, updateState.value.progress));
-  return (
+  const animated = () => updateBusy();
+  const readout = () =>
+    updateReady()
+      ? "Ready"
+      : updateState.value.stage === "verifying"
+        ? "Verifying"
+        : `${pct()}%`;
+
+  const track = (
     <Box
-      style={{ width: props.width, height, clip: true, shrink: 0 }}
-      paint={() => ({ radius: height / 2, background: palette().kbdBg })}
-    >
-      <Box
-        style={() => ({ width: Math.round((props.width * pct()) / 100), height })}
-        paint={() => ({
-          radius: height / 2,
-          background: updateReady() ? palette().successText : accent().brand,
-          transitions: [smoothTransition("width", motion.panel)],
-        })}
-      />
-    </Box>
+      style={{
+        width: props.width,
+        grow: props.grow,
+        height,
+        clip: true,
+        shrink: props.grow ? 1 : 0,
+      }}
+      paint={() => ({
+        radius,
+        edge: palette().border,
+        edgeWidth: spacing.hairline,
+        a11y: {
+          role: "progressIndicator",
+          label: "Update download progress",
+          numericValue: updateReady() ? 100 : pct(),
+          minValue: 0,
+          maxValue: 100,
+        },
+        shader: {
+          name: layout.shader,
+          texture: layout.atlas,
+          animated: animated(),
+          params: [
+            updateReady() ? 1 : pct() / 100,
+            cellHeight,
+            animated() ? 1 : 0,
+            layout.glyphCount,
+          ],
+          colors: [
+            palette().appBg,
+            withAlpha(palette().textMuted, layout.emptyDotOpacity),
+            updateReady() ? palette().successText : accent().brand,
+            updateReady() ? palette().successText : accent().brandText,
+          ],
+        },
+      })}
+    />
+  );
+
+  if (!props.showLabel) return track;
+
+  return (
+    <Row style={{ align: "center", gap: layout.gap, grow: props.grow, shrink: 0 }}>
+      {track}
+      <Text
+        lines={1}
+        style={{ minWidth: layout.percentMinWidth, shrink: 0 }}
+        align="end"
+        font={{ family: fontFamilies.mono, size: typeScale.tiny, weight: fontWeights.medium }}
+        paint={() => ({ color: updateReady() ? palette().successText : palette().textSecondary })}
+      >
+        {readout}
+      </Text>
+    </Row>
   );
 }
 
@@ -265,10 +325,11 @@ function UpdateChip({ compact = false }: { compact?: boolean }): Element {
   const label = () => updateReady()
     ? "Restart to update"
     : updateBusy()
-      ? `Updating ${up().progress}%`
+      ? "Updating"
       : updateFailed()
         ? "Update failed"
         : `Update v${shortVersion(up().availableVersion)}`;
+  const tooltipLabel = () => updateBusy() ? `Updating ${up().progress}%` : label();
 
   const chip = () => (
     <Row
@@ -309,7 +370,20 @@ function UpdateChip({ compact = false }: { compact?: boolean }): Element {
         </Text>
       )}
       {compact ? null : (
-        <Show when={updateBusy}>{() => <UpdateProgressBar width={36} height={3} />}</Show>
+        <Show when={updateBusy}>
+          {() => (
+            <Row style={{ align: "center", gap: spacing.unit * 1.5, shrink: 0 }}>
+              <UpdateProgressBar width={updaterProgressLayout.compactWidth} compact />
+              <Text
+                lines={1}
+                font={{ family: fontFamilies.mono, size: typeScale.tiny }}
+                paint={() => ({ color: accent().brandText })}
+              >
+                {() => `${up().progress}%`}
+              </Text>
+            </Row>
+          )}
+        </Show>
       )}
 
       <MenuPanel
@@ -351,20 +425,23 @@ function UpdateChip({ compact = false }: { compact?: boolean }): Element {
           </Text>
 
           <Show when={() => updateBusy() || updateReady()}>
-            {() => <UpdateProgressBar width={256} />}
+            {() => (
+              <UpdateProgressBar
+                width={updaterProgressLayout.popoverBarWidth - updaterProgressLayout.percentMinWidth - updaterProgressLayout.gap}
+                showLabel
+              />
+            )}
           </Show>
         </Column>
         <MenuSeparator />
-        <Show when={() => !!up().asset || updateReady()}>{() => <MenuItem
+        <Show when={() => (!updateBusy() && !!up().asset) || updateReady()}>{() => <MenuItem
           icon={() => (updateReady() ? "refresh" : "download")}
           label={() =>
             updateReady()
               ? "Install & restart"
-              : updateBusy()
-                ? `Downloading… ${up().progress}%`
-                : updateChecking()
-                  ? "Checking…"
-                  : updateFailed()
+              : updateChecking()
+                ? "Checking…"
+                : updateFailed()
                   ? "Retry download"
                   : "Download update"
           }
@@ -397,7 +474,7 @@ function UpdateChip({ compact = false }: { compact?: boolean }): Element {
   );
   return (
     <Show when={visible} style={{ shrink: 0 }}>
-      {() => compact ? <HintTooltip label={label} side="right">{chip()}</HintTooltip> : chip()}
+      {() => compact ? <HintTooltip label={tooltipLabel} side="right">{chip()}</HintTooltip> : chip()}
     </Show>
   );
 }
@@ -608,13 +685,25 @@ function ReleaseNotesModal(): Element {
               <GhostButton icon="external-link" label="View on GitHub" onPress={() => openExternal(notes().releaseUrl)} />
               <Show when={canDownload}>
                 {() => (
-                  <PrimaryButton
-                    label={() => updateReady() ? "Install & Restart"
-                      : updateBusy() ? `Downloading ${updateState.value.progress}%` : "Download Update"}
-                    height={spacing.button}
-                    disabled={() => updateBusy() || updateChecking()}
-                    onPress={update}
-                  />
+                  <Dynamic value={updateBusy} style={{ shrink: 0 }}>
+                    {(busy) => busy ? (
+                      <UpdateProgressBar
+                        width={compact()
+                          ? Math.max(120, width() - 2 * padding() - updaterProgressLayout.percentMinWidth - updaterProgressLayout.gap)
+                          : updaterProgressLayout.footerBarWidth}
+                        height={spacing.button}
+                        showLabel
+                      />
+                    ) : (
+                      <PrimaryButton
+                        label={() => updateReady() ? "Install & Restart"
+                          : updateFailed() ? "Retry download" : "Download Update"}
+                        height={spacing.button}
+                        disabled={updateChecking}
+                        onPress={update}
+                      />
+                    )}
+                  </Dynamic>
                 )}
               </Show>
             </Box>
@@ -630,6 +719,23 @@ function UpdaterScrim(props: { onPress: () => void }): Element {
   return <Box style={() => ({
     position: "absolute", left: 0, top: 0, width: viewportSize.value[0], height: viewportSize.value[1],
   })} onPress={props.onPress} paint={canvasFirstScrimPaint} />;
+}
+
+// A kbd-style chip for a version; the target version carries the accent.
+function VersionPill(props: { version: () => string; target?: boolean }): Element {
+  const layout = restartConfirmLayout;
+  return (
+    <Box style={{ height: layout.chipHeight, padding: layout.chipPadding, align: "center", justify: "center", shrink: 0 }}
+      paint={() => ({
+        radius: radii.chip,
+        background: props.target ? accent().brandSoft : palette().kbdBg,
+      })}>
+      <Text font={{ family: fontFamilies.mono, size: typeScale.tiny }}
+        paint={() => ({ color: props.target ? accent().brandText : palette().textSecondary })}>
+        {() => `v${shortVersion(props.version())}`}
+      </Text>
+    </Box>
+  );
 }
 
 function RestartConfirmModal(): Element {
@@ -662,58 +768,40 @@ function RestartConfirmModal(): Element {
             onPress={() => {}}
             paint={() => ({
               ...canvasFirstCardPaint(),
-              a11y: { role: "dialog", label: "Restart icy to install update?", modal: true },
+              a11y: { role: "dialog", label: "Restart to update icy", modal: true },
             })}
           >
             <Column style={{ grow: 1, minHeight: 0, scroll: true }}>
               <Column style={{ padding: layout.padding, gap: layout.gap, shrink: 0 }}>
-                <Row style={{ align: "center", gap: spacing.unit * 2 }}>
-              <Box
-                style={{ width: layout.iconTile, height: layout.iconTile, align: "center", justify: "center", shrink: 0 }}
-                paint={() => ({
-                  radius: radii.lg,
-                  background: palette().warningBg,
-                })}
-              >
-                <Glyph name="alert" size={layout.icon} color={() => palette().warningText} />
-              </Box>
-              <Column style={{ gap: spacing.unit, grow: 1, minWidth: 0 }}>
+                <Column style={{ gap: layout.titleGap }}>
+                  <Text
+                    font={{ family: fontFamilies.sans, size: typeScale.title, weight: fontWeights.medium }}
+                    paint={() => ({ color: palette().textPrimary, a11y: { role: "heading" } })}
+                  >
+                    Restart to update icy
+                  </Text>
+                  <Row style={{ align: "center", gap: layout.chipGap }}>
+                    <VersionPill version={() => updateState.value.currentVersion} />
+                    <Glyph name="arrow-right" size={layout.arrowIcon} color={() => palette().textMuted} />
+                    <VersionPill version={() => updateState.value.availableVersion} target />
+                  </Row>
+                </Column>
                 <Text
-                  font={{
-                    family: fontFamilies.sans,
-                    size: typeScale.subtitle,
-                    weight: fontWeights.semibold,
-                  }}
-                  paint={() => ({ color: palette().textPrimary })}
+                  font={{ family: fontFamilies.sans, size: typeScale.label, lineHeight: 1.5 }}
+                  paint={() => ({ color: palette().textSecondary })}
                 >
-                  Restart icy to install update?
-                </Text>
-                <Text
-                  font={{ family: fontFamilies.mono, size: typeScale.tiny }}
-                  paint={() => ({ color: palette().textMuted })}
-                >
-                  {() =>
-                    `v${updateState.value.currentVersion} → v${updateState.value.availableVersion}`
-                  }
+                  icy will close this window, install the new version, and reopen automatically.
                 </Text>
               </Column>
-            </Row>
-
-            <Text
-              font={{ family: fontFamilies.sans, size: typeScale.caption, lineHeight: 1.5 }}
-              paint={() => ({ color: palette().textSecondary })}
-            >
-              icy will close this window, replace its executable, and reopen automatically.
-            </Text>
-
+            </Column>
             <Box style={() => ({
               direction: width() < layout.compactAt ? "column" : "row",
-              align: width() < layout.compactAt ? "end" : "center",
-              justify: "end", gap: spacing.unit * 2,
-            })}>
+              align: width() < layout.compactAt ? "stretch" : "center",
+              justify: "end", gap: spacing.unit * 2, padding: layout.footerPadding, shrink: 0,
+            })} paint={() => ({ edge: palette().border, edgeSides: [spacing.hairline, 0, 0, 0] })}>
               <SecondaryButton label="Later" height={spacing.button} onPress={close} />
               <PrimaryButton
-                label="Restart & Install Now"
+                label="Restart now"
                 height={spacing.button}
                 onPress={() => {
                   close();
@@ -721,8 +809,6 @@ function RestartConfirmModal(): Element {
                 }}
               />
             </Box>
-              </Column>
-            </Column>
           </Column>
         </Box>
       )}

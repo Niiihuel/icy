@@ -73,6 +73,37 @@ El workspace de Cargo se divide en dos crates con responsabilidades desacopladas
 - Eventos de puntero en la grilla del terminal. El `For` normal de JSNIR recicla IDs de callbacks. Una actualización del historial puede desmontar una fila y reasignar el ID de su hover al clic de un enlace nuevo antes de que se despache el evento pendiente. `TerminalGrid` monta la grilla en un scope transitorio para activar las comprobaciones de identidad que JSNIR usa en sus filas virtuales. El motor descarta el evento cuando el ID ya pertenece a otro montaje.
 - Metrics es una ventana más del compositor (`TileKind` `"metrics"`): tiene pestaña, entra en el tiling, admite fullscreen y overview, y hay una sola para todos los proyectos. Se maqueta con el ancho medido del pane. Al abrirse por primera vez reutiliza el escaneo local que alimenta el sidebar si tiene hasta 75 segundos o espera al escaneo en curso. Refresh vuelve a leer el historial. Los hilos de fondo comparten el último resultado de `icy-core::usage` y el puente publica agregados diarios, por hora y por modelo en UTC. Los registros compatibles incluyen Claude Code, Codex, Antigravity, Grok CLI y OpenCode. OpenCode guarda su historial en SQLite (`$XDG_DATA_HOME/opencode/opencode.db`, por defecto `~/.local/share`); se abre en solo lectura con `rusqlite` (SQLite embebido, igual en Linux y Windows) y los campos se extraen con `json_extract` para no leer el cuerpo de los mensajes. En OpenCode un turno va de un mensaje del usuario al último paso del asistente antes del siguiente. Junie todavía no tiene lector: su formato local no está verificado. JSNIR aplica los períodos y el filtro por agente sobre el agregado. Las duraciones se suman por turno completado y se asignan al día de finalización.
 
+### `icy term run`
+
+- La ventana escucha en `control.sock`, en el directorio de sesiones. `icy term run` lo encuentra ahí desde cualquier terminal; `ICY_CONTROL` permite apuntar a otro socket.
+- `icy term run [--cwd DIR] [--title T] [--timeout S] -- CMD...` abre una pane visible que ejecuta `CMD` mediante `icy __term-child <token> -- CMD...`, que reporta el código de salida y espera Enter antes de cerrarse.
+- El comando bloquea hasta que termina, la pane se cierra o expira el timeout, e imprime una línea JSON `{status: exited|cancelled|timeout, exit_code, output}` (últimas 40 líneas de la pane).
+- Códigos de salida: el del comando; `130` si la pane se cerró (como Ctrl+C); `124` por timeout.
+- Un panel cuyo programa lee una entrada oculta (modo canónico sin eco, como `sudo` pidiendo contraseña) se reporta como `Blocked` y avisa "necesita tu entrada", también en paneles de shell; en Windows no se detecta. El protocolo del servidor no cambia, pero el servidor debe estar actualizado.
+- `icy term send` no existe a propósito: el agente nunca escribe en el panel.
+
+### `icy agent run`
+
+- `icy agent run <claude|codex|gemini|opencode|pi> [--cwd DIR] [--timeout S] PROMPT [-- EXTRA...]` ejecuta la CLI del agente en modo headless, sin ventana, y espera a que termine.
+- Invocación headless: `claude -p PROMPT --output-format json --permission-mode acceptEdits`; `codex exec --skip-git-repo-check --sandbox workspace-write -o FILE PROMPT`; `gemini -p PROMPT --output-format json`; `opencode run PROMPT`; `pi --print PROMPT`. `EXTRA` va antes del prompt en codex, opencode y pi.
+- La respuesta se lee de `.result` (claude), `.response` (gemini), del archivo `-o` (codex) y de stdout limpio de secuencias ANSI (opencode, pi).
+- Imprime una línea JSON `{status: done|failed|timeout, agent, result, exit_code}`. Códigos de salida: `0` si `done`; en `failed`, el código de la CLI acotado a 1..=255 (1 si no hay); `124` por timeout.
+- Los agentes delegados reciben `ICY_AGENT_DEPTH` con la profundidad actual; la profundidad máxima es 2 y cadenas más profundas se rechazan para evitar bucles.
+- `--visible` no lanza nada por su cuenta: pide a la ventana de icy (por el socket de control) abrir la CLI en una pane con el prompt, espera a que termine el turno y devuelve el mismo JSON. El humano ve la pane, aprueba permisos y puede intervenir; si la cierra antes de que termine, el estado es `cancelled` (código `130`). No admite argumentos tras `--`.
+- El fin del turno y la respuesta se leen del historial de cada CLI: Claude por el registro `turn_duration` y el último texto del asistente; Codex por `task_complete.last_agent_message`; pi toma su respuesta de su historial y OpenCode y Gemini van por el estado de la pane (`Working` y luego `Idle`/`Done`) con las últimas líneas de pantalla como resultado. `Blocked` sigue esperando a que el humano responda.
+- Los transcripts se leen desde `~/.claude/projects`, `$CODEX_HOME` o `~/.codex` (`sessions`) y `PI_CODING_AGENT_SESSION_DIR` / `PI_CODING_AGENT_DIR` o `~/.pi/agent`, solo para sesiones modificadas desde el lanzamiento.
+- En modo visible no se aplica el límite de profundidad: hay una persona mirando la pane.
+
+### `icy mcp`
+
+- Servidor MCP por stdio (JSON-RPC, una línea por mensaje) con las herramientas `term_run` y `agent_run`. Cada llamada ejecuta `icy term run` / `icy agent run` como subproceso y devuelve su línea JSON como resultado; `isError` si la salida no es 0.
+- Registro:
+  - Claude Code: `claude mcp add icy -- icy mcp`
+  - Codex (`~/.codex/config.toml`): `[mcp_servers.icy]` `command = "icy"` `args = ["mcp"]`
+  - Gemini CLI (`~/.gemini/settings.json`): `"mcpServers": {"icy": {"command": "icy", "args": ["mcp"]}}`
+  - OpenCode / pi: usar los comandos `icy term run` / `icy agent run` desde su shell (pi no trae MCP).
+- Las herramientas bloquean hasta terminar; conviene `timeout_secs` o subir el timeout de herramientas MCP del cliente para tareas largas.
+
 ### Flujo de datos
 
 ```mermaid

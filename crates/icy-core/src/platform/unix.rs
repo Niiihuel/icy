@@ -14,6 +14,10 @@ pub(super) fn background_command(program: &str) -> Command {
     Command::new(program)
 }
 
+pub(super) fn resolve_program(name: &str) -> PathBuf {
+    PathBuf::from(name)
+}
+
 pub(super) fn default_shell() -> (String, Vec<String>) {
     let shell = env::var("SHELL")
         .ok()

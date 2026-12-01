@@ -15,6 +15,32 @@ pub(super) fn background_command(program: &str) -> Command {
     command
 }
 
+pub(super) fn resolve_program(name: &str) -> PathBuf {
+    let path = Path::new(name);
+    let has_ext = path.extension().is_some();
+    let pathext = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let exts: Vec<String> = pathext
+        .split(';')
+        .filter(|ext| !ext.is_empty())
+        .map(str::to_string)
+        .collect();
+    let dirs = env::var_os("PATH")
+        .map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for dir in dirs {
+        if has_ext && dir.join(name).is_file() {
+            return dir.join(name);
+        }
+        for ext in &exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from(name)
+}
+
 pub(super) fn default_shell() -> (String, Vec<String>) {
     if find_in_path("pwsh.exe").is_some() {
         return ("pwsh.exe".to_string(), vec!["-NoLogo".to_string()]);

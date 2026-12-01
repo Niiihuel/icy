@@ -214,6 +214,12 @@ pub fn pi_launch_command(program: String, args: Vec<String>, cwd: &Path) -> (Str
     (program, args)
 }
 
+/// The program to spawn for a bare CLI name. Windows looks it up in PATH with PATHEXT so npm `.cmd`
+/// shims start (std escapes `.cmd` arguments safely since Rust 1.77); elsewhere the name is used as is.
+pub fn resolve_program(name: &str) -> PathBuf {
+    os::resolve_program(name)
+}
+
 /// Returns a cross-platform shell invocation that prints `message` and exits.
 pub fn echo_command(message: &str) -> (String, Vec<String>) {
     os::echo_command(message)

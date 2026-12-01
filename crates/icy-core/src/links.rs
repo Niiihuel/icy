@@ -548,11 +548,7 @@ pub fn pasted_image_number(target: &str) -> Option<u32> {
 /// where the slug is the cwd with every non-alphanumeric character as `-`. The session is not
 /// visible from the terminal, so the most recently written match wins.
 pub fn pasted_image_path(temp: &Path, cwd: &Path, n: u32) -> Option<PathBuf> {
-    let slug: String = cwd
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let slug = crate::agent_transcript::claude_project_slug(cwd);
     let dirs = |path: &Path| {
         std::fs::read_dir(path)
             .into_iter()

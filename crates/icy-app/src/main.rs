@@ -1,14 +1,17 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agent_run;
 mod browser;
 mod canvas_dots;
 mod desktop_notifications;
 mod font_preview;
 mod icons;
+mod mcp;
 mod pixel_blast;
 mod release_glow;
 #[cfg(test)]
 mod review_tests;
+mod term_control;
 mod terminal_grid;
 mod usage_scan;
 mod window;
@@ -40,6 +43,7 @@ use icy_core::session_server::{
     self, Client as SessionClient, ServerEvent, ServerOptions, Spawn as TerminalSpawn, Terminal,
 };
 use icy_core::syntax::{self, HighlightRange};
+use icy_core::term_control::CHILD_ARG;
 use icy_core::tiling::{
     ColumnView, DropTarget, FocusDir, RESIZE_STEP, TilingMode, TilingView, Workspaces,
 };
@@ -1010,6 +1014,36 @@ impl SessionManager {
             }
         };
 
+        Ok(self.place_session(session, false))
+    }
+
+    /// Opens the pane for `icy term run`: the command runs through this binary's `__term-child` wrapper.
+    fn launch_term_child(
+        &mut self,
+        token: &str,
+        argv: &[String],
+        cwd: Option<PathBuf>,
+        title: Option<String>,
+    ) -> Result<u64, String> {
+        let program = std::env::current_exe().map_err(|e| format!("cannot locate icy: {e}"))?;
+        let cwd = cwd.unwrap_or_else(|| self.workspace_dir().to_path_buf());
+        let title = title.unwrap_or_else(|| argv.join(" ").chars().take(40).collect());
+        let mut args = vec![CHILD_ARG.to_string(), token.to_string(), "--".to_string()];
+        args.extend(argv.iter().cloned());
+        let id = self.allocate_session_id();
+        let size = self.new_terminal_size(id, false);
+        let session = self
+            .spawn_terminal(TerminalSpawn {
+                id,
+                title,
+                cwd,
+                program: program.to_string_lossy().into_owned(),
+                args,
+                size,
+                cli_hint: None,
+                initial_output: None,
+            })
+            .map_err(|e| format!("failed to start `{}`: {e}", argv.join(" ")))?;
         Ok(self.place_session(session, false))
     }
 
@@ -4460,6 +4494,33 @@ fn run_offscreen(
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    match words.as_slice() {
+        [term, run, rest @ ..] if term == "term" && run == "run" => {
+            return term_control::client_run(rest);
+        }
+        [first, token, sep, rest @ ..] if first == CHILD_ARG && sep == "--" && !rest.is_empty() => {
+            return term_control::child(token, rest);
+        }
+        [term, ..] if term == "term" => {
+            eprintln!(
+                "usage: icy term run [--cwd DIR] [--title TEXT] [--timeout SECS] -- COMMAND [ARGS...]"
+            );
+            return ExitCode::from(2);
+        }
+        [agent, run, rest @ ..] if agent == "agent" && run == "run" => {
+            return agent_run::run(rest);
+        }
+        [agent, ..] if agent == "agent" => {
+            eprintln!("{}", agent_run::USAGE);
+            return ExitCode::from(2);
+        }
+        [mcp] if mcp == "mcp" => return mcp::serve(),
+        _ => {}
+    }
     let terminal_server = match args.as_slice() {
         [flag, path] if flag == "--session-server" => Some(session_server::serve_with_options(
             Path::new(path),
@@ -4526,6 +4587,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let manager = Arc::new(Mutex::new(session_manager));
+    if offscreen_path.is_none() {
+        term_control::serve(Arc::clone(&manager), tx.clone());
+    }
 
     let req_manager = Arc::clone(&manager);
     let req_tx = tx.clone();
@@ -4753,36 +4817,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn screen_frame_interval_follows_monitor_and_clamps() {
-        assert_eq!(screen_frame_interval(120), Duration::from_secs(1) / 120);
-        assert_eq!(screen_frame_interval(0), Duration::from_secs(1) / 60);
-        assert_eq!(screen_frame_interval(10), Duration::from_secs(1) / 30);
-        assert_eq!(screen_frame_interval(10_000), Duration::from_secs(1) / 500);
-    }
-
-    fn sample_update_asset() -> updater::ReleaseAsset {
-        updater::ReleaseAsset {
-            url: "https://example.com/icy-linux-x86_64".into(),
-            size: 123,
-            sha256: "ab".repeat(32),
-        }
-    }
-
-    #[test]
-    fn embedded_tsx_app_mounts_and_renders_frame() {
-        let mut host =
-            Host::with_request_handler(APP.into(), "{}".into(), TextEngine::default(), |_| {
-                Ok("ok".into())
-            })
-            .expect("load compiled TSX bundle");
-        install_fonts(&mut host);
-        install_images_on_host(&mut host, 1.0);
-        host.poll();
-        let frame = host.frame(1280., 800., 1., 4096);
-        assert!(!frame.items.is_empty(), "expected mounted UI scene items");
-    }
-
     // Terminal bold cells ask for weight 700. Without that file the engine falls back to a
     // proportional family and narrow glyphs sit at the cell's left edge ("Wi ndows").
     #[test]
@@ -4824,6 +4858,36 @@ mod tests {
             (bold - regular).abs() < 0.1,
             "bold 'i' ink centre {bold} drifts from regular {regular}"
         );
+    }
+
+    #[test]
+    fn screen_frame_interval_follows_monitor_and_clamps() {
+        assert_eq!(screen_frame_interval(120), Duration::from_secs(1) / 120);
+        assert_eq!(screen_frame_interval(0), Duration::from_secs(1) / 60);
+        assert_eq!(screen_frame_interval(10), Duration::from_secs(1) / 30);
+        assert_eq!(screen_frame_interval(10_000), Duration::from_secs(1) / 500);
+    }
+
+    fn sample_update_asset() -> updater::ReleaseAsset {
+        updater::ReleaseAsset {
+            url: "https://example.com/icy-linux-x86_64".into(),
+            size: 123,
+            sha256: "ab".repeat(32),
+        }
+    }
+
+    #[test]
+    fn embedded_tsx_app_mounts_and_renders_frame() {
+        let mut host =
+            Host::with_request_handler(APP.into(), "{}".into(), TextEngine::default(), |_| {
+                Ok("ok".into())
+            })
+            .expect("load compiled TSX bundle");
+        install_fonts(&mut host);
+        install_images_on_host(&mut host, 1.0);
+        host.poll();
+        let frame = host.frame(1280., 800., 1., 4096);
+        assert!(!frame.items.is_empty(), "expected mounted UI scene items");
     }
 
     #[test]

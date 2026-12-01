@@ -22,19 +22,7 @@ pub(super) fn collect(home: Option<&Path>, today: Day) -> UsageSnapshot {
         .map(PathBuf::from)
         .or_else(|| home.map(|home| home.join(".local/share")));
 
-    let pi_path = |variable| {
-        let value = std::env::var_os(variable).filter(|value| !value.is_empty())?;
-        let path = PathBuf::from(value);
-        match path.strip_prefix("~") {
-            Ok(rest) => Some(home?.join(rest)),
-            Err(_) => Some(path),
-        }
-    };
-    let pi_sessions = pi_path("PI_CODING_AGENT_SESSION_DIR").or_else(|| {
-        pi_path("PI_CODING_AGENT_DIR")
-            .or_else(|| home.map(|home| home.join(".pi/agent")))
-            .map(|agent| agent.join("sessions"))
-    });
+    let pi_sessions = crate::agent_transcript::pi_sessions_dir(home);
 
     let readers: [(&str, Option<PathBuf>, Reader); 6] = [
         ("claude", home.map(|p| p.join(".claude/projects")), claude),

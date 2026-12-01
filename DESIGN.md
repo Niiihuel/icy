@@ -63,7 +63,7 @@ En modos con color, `--ac-brand-soft` y `--ring` usan `color-mix(in oklab, var(-
 ### Tipografía (`fontFamilies`, `typeScale`, `fontWeights`)
 
 - **Sans UI:** `Inter` (`Jurui/assets/fonts/Inter-Regular.ttf`, `Inter-SemiBold.ttf` + `assets/fonts/Inter-Medium.ttf` v4.0)
-- **Monospace (terminal / visor / `kbd`):** `Geist Mono` (`assets/fonts/GeistMono-Regular.ttf` + `GeistMono-SemiBold.ttf` v1.9 para negritas de terminal)
+- **Monospace (terminal / visor / `kbd`):** `Geist Mono` (`assets/fonts/GeistMono-Regular.ttf` + `GeistMono-SemiBold.ttf` y `GeistMono-Bold.ttf` v1.9; las celdas en negrita de la terminal piden peso `700`, y sin ese archivo JSNIR caería a otra familia)
 - **Escala:** `micro: 10`, `tiny: 11`, `caption: 12`, `label: 13`, `body: 14`, `subtitle: 15`, `title: 16`, `headingSm: 18`, `heading: 20`, `metric: 24`, `displaySm: 26`, `display: 30`.
 - **Pesos:** `light: 300`, `normal: 400`, `medium / semibold / bold: 500`. JSNIR solo resuelve pesos de fuentes embebidas, y un peso sin archivo cae a otra familia (antes `440` se renderizaba en Geist Mono), por eso se embebe `Inter-Medium` (500).
 
@@ -280,6 +280,7 @@ rsvg-convert -w 256 -h 256 assets/icons/icy.svg |
 - Mientras está abierto, el host desvía teclado, rueda y pinch del touchpad al visor (`MODAL_CAPTURE`): `←/→` paso (o paneo con zoom), `↑/↓` paneo, `+ − 0`, `Home/End`, `Esc`.
 
 ### Rutas de imagen en la salida de cualquier CLI
+- Las imágenes pegadas en Claude Code (`[Image #N]`, en el composer y en el historial) son rutas de imagen: icy busca `<temp>/claude-*/<cwd>/<sesión>/images/N.*` y, si hay varias sesiones, usa la más reciente (`links::pasted_image_path`).
 - Una ruta resuelta a `png/jpg/jpeg/gif/webp/svg` se dibuja como etiqueta (span con fondo `brandSoft`, radio `4px`, texto `brandText`, sin subrayado) en lugar de link.
 - Hover sobre la ruta (`220ms`): card flotante sobre la fila (lado `top`, da vuelta si no entra) con la miniatura encajada en `280×180`, nombre, `ancho×alto` en mono y "Click to open in the viewer"; estado "Loading preview…" mientras el host decodifica.
 - Click: abre el visor de imágenes con todas las imágenes de esa pantalla como stepper (nombre del archivo en la barra). El host resuelve la ruta contra el cwd de la sesión, acepta solo esas extensiones y archivos regulares ≤ 32 MiB, y decodifica en un hilo (PNG/JPEG/GIF/WebP vía resvg, SVG nativo; tamaño por cabecera en `icy-core::graphics::image_dimensions`).

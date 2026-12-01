@@ -58,6 +58,8 @@ const APP: &str = include_str!(concat!(env!("OUT_DIR"), "/app.js"));
 const GEIST_MONO_TTF: &[u8] = include_bytes!("../../../assets/fonts/GeistMono-Regular.ttf");
 const GEIST_MONO_SEMIBOLD_TTF: &[u8] =
     include_bytes!("../../../assets/fonts/GeistMono-SemiBold.ttf");
+// TextGrid draws bold cells at weight 700; a missing weight falls back to another family.
+const GEIST_MONO_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/GeistMono-Bold.ttf");
 const INTER_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
 const INTER_REGULAR_TTF: &[u8] = include_bytes!("../../../../Jurui/assets/fonts/Inter-Regular.ttf");
 const INTER_SEMIBOLD_TTF: &[u8] =
@@ -312,6 +314,26 @@ fn resolve_link_path(link: &LinkRef, cwd: &Path) -> Option<ResolvedTarget> {
         line: link.line,
         col: link.col,
     })
+}
+
+// Unresolved rows are re-scanned on every screen update; the cache keeps that off the temp dir.
+fn pasted_image_target(cwd: &Path, n: u32) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    type CacheMap = HashMap<(PathBuf, u32), (Instant, Option<String>)>;
+    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
+    const TTL: Duration = Duration::from_secs(2);
+    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+    let key = (cwd.to_path_buf(), n);
+    if let Some((at, path)) = cache.get(&key)
+        && at.elapsed() < TTL
+    {
+        return path.clone();
+    }
+    let path = links::pasted_image_path(&std::env::temp_dir(), cwd, n)
+        .map(|path| path.display().to_string());
+    cache.insert(key, (Instant::now(), path.clone()));
+    path
 }
 
 fn resolve_in_workspace_cache(cwd: &Path, target: &str) -> Option<PathBuf> {
@@ -1449,6 +1471,7 @@ fn install_fonts(host: &mut Host) {
     host.add_font(INTER_SEMIBOLD_TTF.to_vec());
     host.add_font(GEIST_MONO_TTF.to_vec());
     host.add_font(GEIST_MONO_SEMIBOLD_TTF.to_vec());
+    host.add_font(GEIST_MONO_BOLD_TTF.to_vec());
     host.set_default_family("Inter".into());
 }
 
@@ -1789,6 +1812,14 @@ fn terminal_rows_payload(
                 .any(|&(s, e)| link.start < e && link.end > s)
             {
                 detected.push(link);
+            }
+        }
+        // `[Image #N]` points at Claude Code's pasted image; the path makes it an ordinary image link.
+        for link in &mut detected {
+            if let Some(path) =
+                links::pasted_image_number(&link.target).and_then(|n| pasted_image_target(cwd, n))
+            {
+                link.target = path;
             }
         }
         detected.sort_by_key(|r| r.start);
@@ -4750,6 +4781,49 @@ mod tests {
         host.poll();
         let frame = host.frame(1280., 800., 1., 4096);
         assert!(!frame.items.is_empty(), "expected mounted UI scene items");
+    }
+
+    // Terminal bold cells ask for weight 700. Without that file the engine falls back to a
+    // proportional family and narrow glyphs sit at the cell's left edge ("Wi ndows").
+    #[test]
+    fn terminal_bold_cells_stay_in_geist_mono() {
+        let mut host =
+            Host::with_request_handler(APP.into(), "{}".into(), TextEngine::default(), |_| {
+                Ok("ok".into())
+            })
+            .unwrap();
+        install_fonts(&mut host);
+        let ink_center = |host: &mut Host, weight: u16| {
+            let span = jsnir::tree::Span {
+                text: "i".into(),
+                weight: Some(weight),
+                ..Default::default()
+            };
+            let style = jsnir::text::TextStyle {
+                size: 13.,
+                line_height: 19.,
+                family: Some("Geist Mono".into()),
+                ..Default::default()
+            };
+            let bitmap = host
+                .raster_text(&[span], [8., 19.], 1., false, 64, style)
+                .unwrap();
+            let [width, _] = bitmap.size;
+            let (sum, ink) = bitmap.rgba.as_chunks::<4>().0.iter().enumerate().fold(
+                (0., 0.),
+                |(sum, ink), (i, px)| {
+                    let a = f32::from(px[3]);
+                    (sum + a * (i % width) as f32, ink + a)
+                },
+            );
+            (sum / ink + 0.5) / width as f32
+        };
+        let regular = ink_center(&mut host, 400);
+        let bold = ink_center(&mut host, 700);
+        assert!(
+            (bold - regular).abs() < 0.1,
+            "bold 'i' ink centre {bold} drifts from regular {regular}"
+        );
     }
 
     #[test]

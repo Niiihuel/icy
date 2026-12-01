@@ -54,6 +54,8 @@ pub fn detect(line: &str) -> Vec<LinkRef> {
         found.push(edit);
     }
 
+    detect_pasted_images(line, &mut found, &mut covered);
+
     // 1. URLs and `file://` URIs first so `:port` or `file://` are not parsed as plain paths.
     detect_urls(line, &mut found, &mut covered);
 
@@ -510,6 +512,71 @@ fn unmatched_closing(s: &str, open: char, close: char) -> bool {
     closes > opens
 }
 
+const PASTED_IMAGE_PREFIX: &str = "[Image #";
+
+// Claude Code shows a pasted image as `[Image #N]` in its composer and transcript.
+fn detect_pasted_images(line: &str, out: &mut Vec<LinkRef>, covered: &mut Vec<(usize, usize)>) {
+    for (start, _) in line.match_indices(PASTED_IMAGE_PREFIX) {
+        let digits = &line[start + PASTED_IMAGE_PREFIX.len()..];
+        let len = digits.bytes().take_while(u8::is_ascii_digit).count();
+        if len == 0 || !digits[len..].starts_with(']') {
+            continue;
+        }
+        let end = start + PASTED_IMAGE_PREFIX.len() + len + 1;
+        covered.push((start, end));
+        out.push(LinkRef {
+            start,
+            end,
+            kind: RefKind::File,
+            target: line[start..end].to_string(),
+            line: None,
+            col: None,
+        });
+    }
+}
+
+/// The image number of a `[Image #N]` target.
+pub fn pasted_image_number(target: &str) -> Option<u32> {
+    target
+        .strip_prefix(PASTED_IMAGE_PREFIX)?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+/// Claude Code keeps pasted image `n` at `<temp>/claude-*/<cwd slug>/<session>/images/n.<ext>`,
+/// where the slug is the cwd with every non-alphanumeric character as `-`. The session is not
+/// visible from the terminal, so the most recently written match wins.
+pub fn pasted_image_path(temp: &Path, cwd: &Path, n: u32) -> Option<PathBuf> {
+    let slug: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dirs = |path: &Path| {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+    };
+    dirs(temp)
+        .filter(|root| {
+            root.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("claude-"))
+        })
+        .flat_map(|root| dirs(&root.join(&slug)).collect::<Vec<_>>())
+        .flat_map(|session| dirs(&session.join("images")).collect::<Vec<_>>())
+        .filter(|file| {
+            file.file_stem()
+                .is_some_and(|stem| stem.to_string_lossy() == n.to_string())
+                && is_image_path(&file.to_string_lossy())
+        })
+        .filter_map(|file| Some((std::fs::metadata(&file).ok()?.modified().ok()?, file)))
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, file)| file)
+}
+
 fn detect_quoted_paths(line: &str, out: &mut Vec<LinkRef>, covered: &mut Vec<(usize, usize)>) {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -898,6 +965,45 @@ mod image_path_tests {
         assert!(!is_image_path("src/main.rs"));
         assert!(!is_image_path("archive.png.zip"));
         assert!(!is_image_path("Makefile"));
+    }
+}
+
+#[cfg(test)]
+mod pasted_image_tests {
+    use super::*;
+
+    #[test]
+    fn detects_pasted_image_tokens() {
+        let line = "❯ [Image #2] revisa [Image #] y [Image #13]";
+        let found: Vec<_> = detect(line)
+            .into_iter()
+            .map(|r| (line[r.start..r.end].to_string(), r.target))
+            .collect();
+        let token = |t: &str| (t.to_string(), t.to_string());
+        assert_eq!(found, [token("[Image #2]"), token("[Image #13]")]);
+        assert_eq!(pasted_image_number("[Image #13]"), Some(13));
+        assert_eq!(pasted_image_number("[Image #x]"), None);
+    }
+
+    #[test]
+    fn finds_the_newest_pasted_image_for_the_cwd() {
+        let temp = tempfile::tempdir().unwrap();
+        let slug = temp.path().join("claude-1000").join("-home-me-proj");
+        let old = slug.join("old-session").join("images");
+        let new = slug.join("new-session").join("images");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("2.png"), b"a").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(new.join("2.png"), b"b").unwrap();
+        std::fs::write(new.join("2.txt"), b"c").unwrap();
+        let cwd = Path::new("/home/me/proj");
+        assert_eq!(
+            pasted_image_path(temp.path(), cwd, 2),
+            Some(new.join("2.png"))
+        );
+        assert_eq!(pasted_image_path(temp.path(), cwd, 3), None);
+        assert_eq!(pasted_image_path(temp.path(), Path::new("/other"), 2), None);
     }
 }
 

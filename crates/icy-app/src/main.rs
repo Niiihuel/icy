@@ -6330,7 +6330,7 @@ mod tests {
             frame.items.iter().find_map(|item| match item {
                 Item::Fill {
                     rect,
-                    top: [25, 29, 36, 255],
+                    top: [25, 29, 36, _],
                     ..
                 } if rect[2] == 212. => Some(*rect),
                 _ => None,

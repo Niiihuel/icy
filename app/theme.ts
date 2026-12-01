@@ -985,7 +985,7 @@ function metricsColors() {
     duration: p.charts?.duration ?? output,
     axis: p.charts?.axis ?? p.textMuted,
     grid: p.charts?.grid ?? p.border,
-    track: p.charts?.track ?? p.kbdBg,
+    track: chromeTint(p.charts?.track ?? p.kbdBg),
     tooltip: mixColor(p.cardBg, accent().brand, metricsColorMix.tooltip),
   };
 }

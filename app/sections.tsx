@@ -50,9 +50,10 @@ function metricsPanelWidth(): number {
 }
 
 function metricsCardPaint(): Paint {
+  // Cards are not floating chrome: a translucent tint over the compositor blur, no extra blur pass.
   return {
     radius: radii.lg,
-    background: palette().cardBg,
+    background: chromeTint(palette().cardBg, glassChrome.surfaceAlpha),
     edge: palette().border,
     edgeWidth: spacing.hairline,
     hover: { edge: hoverBorder() },
@@ -133,7 +134,7 @@ function MetricsTooltip(props: {
         y: placement.value[1],
         opacity: pointer() ? 1 : 0,
         radius: radii.lg,
-        background: metricsColors().tooltip,
+        ...popupMaterial(metricsColors().tooltip),
         edge: palette().border,
         edgeWidth: spacing.hairline,
         shadows: [shadows.popover],
@@ -584,6 +585,8 @@ function MetricsVolume(props: { data: () => MetricsDashboard }): Element {
     const { activeDays, step } = props.data();
     return `${step > 1 ? `${step}-day buckets` : "Daily"} · ${activeDays} active ${activeDays === 1 ? "day" : "days"}`;
   };
+  // One index lookup per data change instead of an indexOf scan per bar on every hover.
+  const bucketIndex = metricsMemo(() => [buckets()], () => new Map(buckets().map((bucket, i) => [bucket.start, i])));
 
   return (
     <MetricsPanel title="Token volume" summary={summary}>
@@ -630,7 +633,7 @@ function MetricsVolume(props: { data: () => MetricsDashboard }): Element {
               <For each={buckets} key={(bucket) => bucket.start}
                 style={() => ({ direction: "row", position: "absolute", left: 0, top: 0, width: plotWidth(), height: plotHeight })}>
                 {(bucket) => {
-                  const index = () => buckets().indexOf(bucket());
+                  const index = () => bucketIndex().get(bucket().start) ?? -1;
                   const dimmed = () => hover.any.value && !hover.active(index());
                   const bar = (field: VolumeField) => {
                     const fade = (color: number) => withAlpha(color, layout.barFade);
@@ -1281,7 +1284,7 @@ function MetricsView(): Element {
         <Box
           style={() => ({ position: "absolute", left: 0, top: 0, width: viewWidth.value, height: fadeHeight.value })}
           paint={() => {
-            const background = palette().appBg;
+            const background = chromeTint(palette().appBg);
             return { gradient: [background, withAlpha(background, 0)] };
           }}
         />
